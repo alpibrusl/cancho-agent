@@ -85,3 +85,32 @@ fn test_plain_cut_and_garbage_answers[&h](heap: &!h Heap) -> [heap] int {
     buffer.drop(heap, m4);
     return 0;
 }
+
+// What the real API gave on 2026-12-03 with too few tokens to answer in (an empty thinking block and nothing else), and a refusal.
+fn test_thinking_is_passed_over_and_a_refusal_is_no_answer[&h](heap: &!h Heap) -> [heap] int {
+    let (ok, m, fin, tin, tout) = anthropic.reply(heap, "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"c2ln\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":20,\"output_tokens\":64}}");
+    test.assert(ok);
+    test.assert_eq(fin, msg.fin_length());
+    test.assert_eq(tout, 64);
+    borrow m as &mb in {
+        test.assert(bytes.equal(buffer.bytes(mb), "{\"role\":\"assistant\",\"text\":\"\"}"));
+    }
+    buffer.drop(heap, m);
+    let (ok2, m2, fin2, a, b) = anthropic.reply(heap, "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"c2ln\"},{\"type\":\"text\",\"text\":\"Four.\"}],\"stop_reason\":\"end_turn\"}");
+    test.assert(ok2);
+    test.assert_eq(fin2, msg.fin_stop());
+    borrow m2 as &mb2 in {
+        test.assert(bytes.equal(buffer.bytes(mb2), "{\"role\":\"assistant\",\"text\":\"Four.\"}"));
+    }
+    buffer.drop(heap, m2);
+    let (ok3, m3, fin3, c, d) = anthropic.reply(heap, "{\"content\":[{\"type\":\"text\",\"text\":\"I can\"}],\"stop_reason\":\"refusal\",\"stop_details\":{\"type\":\"refusal\",\"category\":null},\"usage\":{\"input_tokens\":9,\"output_tokens\":2}}");
+    test.assert(!ok3);
+    test.assert_eq(fin3, msg.fin_refused());
+    test.assert_eq(c, 9);
+    buffer.drop(heap, m3);
+    let (ok4, m4, fin4, e, f) = anthropic.reply(heap, "{\"content\":[],\"stop_reason\":\"refusal\"}");
+    test.assert(!ok4);
+    test.assert_eq(fin4, msg.fin_refused());
+    buffer.drop(heap, m4);
+    return 0;
+}

@@ -251,6 +251,11 @@ pub fn fin_other() -> [] int {
     return 3;
 }
 
+// The model declined to answer (Anthropic's `stop_reason` "refusal"): the body is well formed and there is no answer in it.
+pub fn fin_refused() -> [] int {
+    return 4;
+}
+
 // The `text` of a message (an assistant's answer), unescaped; empty if there is none.
 pub fn text_of[&h, &m](heap: &!h Heap, message: &m [byte]) -> [heap] buffer.Buffer {
     let tape = box_slice(heap, 3 * len(message) + 3, 0);
