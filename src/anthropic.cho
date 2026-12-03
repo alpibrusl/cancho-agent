@@ -160,7 +160,8 @@ pub fn request[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int
     return json.finish(w);
 }
 
-// The answer, read into (ok, a neutral assistant message, why it stopped (`msg.fin_*`), tokens in, tokens out).
+// The answer, read into (ok, a neutral assistant message, why it stopped (`msg.fin_*`), tokens in, tokens out). Not ok when the body is not an answer, and when the model
+// declined (`msg.fin_refused`). Blocks that are neither text nor a tool's call (`thinking`) are passed over and never sent back: a turn replayed without them is allowed.
 pub fn reply[&h, &b](heap: &!h Heap, body: &b [byte]) -> [heap] (bool, buffer.Buffer, int, int, int) {
     let tape = box_slice(heap, 3 * len(body) + 3, 0);
     var tape_w = tape;
@@ -228,6 +229,10 @@ pub fn reply[&h, &b](heap: &!h Heap, body: &b [byte]) -> [heap] (bool, buffer.Bu
                     fin = msg.fin_tools();
                 } else if json.string_equals(body, tp, sr, "max_tokens") {
                     fin = msg.fin_length();
+                } else if json.string_equals(body, tp, sr, "refusal") {
+                    // HTTP 200, well formed, and no answer: whatever text came before the model declined is not one.
+                    ok = false;
+                    fin = msg.fin_refused();
                 }
             }
             let u = json.get(body, tp, 0, "usage");

@@ -6,6 +6,7 @@ import std.buffer;
 import std.io;
 import anthropic;
 import mock;
+import msg;
 import openai;
 import transport;
 
@@ -40,6 +41,11 @@ pub fn e_status() -> [] int {
 
 pub fn e_unreadable() -> [] int {
     return 3;
+}
+
+// The model declined to answer: nothing to try again with the same conversation.
+pub fn e_refused() -> [] int {
+    return 4;
 }
 
 // `kind`: `k_*`; for `k_mock` nothing else is used but `key` (the script) and `conv`. `host` is the name (the `Host` header and the certificate's), `ip` where it is, `secure` TLS or plain TCP (a local server). `key` may be empty (a local server needs none).
@@ -108,6 +114,8 @@ pub fn ask[&h, &n, &c, &i, &ho, &ip, &mo, &k, &r, &en, &cv, &tl](heap: &!h Heap,
                     buffer.drop(heap, out);
                     if ok {
                         why = e_none();
+                    } else if fin == msg.fin_refused() {
+                        why = e_refused();
                     } else if st == 200 {
                         why = e_unreadable();
                     }
