@@ -10,13 +10,20 @@ import msg;
 // tool results of one turn go together in one user message, as the API wants. `reply` reads its answer back into a neutral assistant message. No transport, no key.
 
 pub fn request[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int, conv: &c [byte], tools: &t [byte]) -> [heap] buffer.Buffer {
-    return build(heap, model, max_tokens, conv, tools, false);
+    return build(heap, model, max_tokens, conv, tools, false, "");
 }
 
 // `request`, with the API asked to keep what it can of the request for the next one (a top-level `cache_control`, "ephemeral": the API places the mark itself, at the end of
 // what can be kept). For a loop: each request repeats the one before and adds to it, and what was kept is billed at a fraction (`counts` says how much was kept and read back).
 pub fn request_cached[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int, conv: &c [byte], tools: &t [byte]) -> [heap] buffer.Buffer {
-    return build(heap, model, max_tokens, conv, tools, true);
+    return build(heap, model, max_tokens, conv, tools, true, "");
+}
+
+// `request` or `request_cached` (by `cache`), with the model's thinking said: `thinking` is the API's own word for it ("disabled", "adaptive"), or empty to say nothing and get the
+// model's default. A model that thinks by default spends an answer's tokens on it before it writes; a caller whose answers are tool calls with long arguments says "disabled", or
+// gives the answer room for both.
+pub fn request_with[&h, &m, &c, &t, &k](heap: &!h Heap, model: &m [byte], max_tokens: int, conv: &c [byte], tools: &t [byte], cache: bool, thinking: &k [byte]) -> [heap] buffer.Buffer {
+    return build(heap, model, max_tokens, conv, tools, cache, thinking);
 }
 
 // From an answer's `usage`: (tokens written to the cache, tokens read from it). Both are apart from `input_tokens`, which `reply` gives. (0, 0) when the body does not say.
@@ -45,7 +52,7 @@ pub fn counts[&h, &b](heap: &!h Heap, body: &b [byte]) -> [heap] (int, int) {
     return (made, read);
 }
 
-fn build[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int, conv: &c [byte], tools: &t [byte], cache: bool) -> [heap] buffer.Buffer {
+fn build[&h, &m, &c, &t, &k](heap: &!h Heap, model: &m [byte], max_tokens: int, conv: &c [byte], tools: &t [byte], cache: bool, thinking: &k [byte]) -> [heap] buffer.Buffer {
     var w = json.writer(heap, 1024);
     w = json.begin_object(heap, w);
     w = json.put_key(heap, w, "model");
@@ -55,6 +62,13 @@ fn build[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int, conv
     if cache {
         w = json.put_key(heap, w, "cache_control");
         w = json.put_fragment(heap, w, "{\"type\":\"ephemeral\"}");
+    }
+    if len(thinking) > 0 {
+        w = json.put_key(heap, w, "thinking");
+        w = json.begin_object(heap, w);
+        w = json.put_key(heap, w, "type");
+        w = json.put_string(heap, w, thinking);
+        w = json.end_object(heap, w);
     }
     let tape = box_slice(heap, 3 * len(conv) + 3, 0);
     var tape_w = tape;

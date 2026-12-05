@@ -11,14 +11,14 @@ import msg;
 import stage;
 
 // stage <anthropic|openai|mock> <key file> <roots.pem> <host> <ip> <port> <tls|plain> <model> <system file> <prompt file> <out dir> <max steps> <max millionths of a dollar>
-//       <tokens an answer> <prices> <server> [<server> [<server> [<server>]]]
+//       <tokens an answer> <thinking> <prices> <server> [<server> [<server> [<server>]]]
 //
 // One piece of work done by a model with tools, from a file to the end (cancho-agent, docs/design.md section 9). The loop: the model is asked, the tools it asks for are run, their
 // answers go back, until it answers with no call or a bound is reached. What happens after each answer is `agent.decide`'s; this program is the I/O it leaves to its caller.
 //
 // The tools are MCP servers' (stdio, a process per request: `mcp_stdio`), each `<prefix>=<ro|rw>=<names>=<command>` (`stage.part`). The operator names them, their commands and
 // what each may touch (a server's own root); the model names only a tool that was offered and its arguments. A call for anything else is answered "no such tool" and no server is run.
-// For `mock` the key file is the script (`mock`), and no host is reached.
+// For `mock` the key file is the script (`mock`), and no host is reached. `thinking` is said to an Anthropic model as given (`anthropic.request_with`); `default` says nothing.
 //
 // The key is read from its file and goes to the provider's host only. `prices` is the operator's word (`stage.micro`); the bound on money is counted with it after each answer, so
 // a run ends at most one answer over it.
@@ -108,10 +108,10 @@ fn answer[&h, &c, &x, &g, &e, &t, &i, &n, &a](heap: &!h Heap, clock: &c Clock, e
 }
 
 fn go[&h, &f, &n, &c, &x, &i, &g](heap: &!h Heap, fs: &f Fs(""), net: &n Net(""), clock: &c Clock, exec: &x Exec(""), io: &!i Io, args: &g Args) -> [heap, args, fs_read(""), fs_write(""), net_out(""), conn_read, conn_write, poll, clock, exec(""), io_write] int {
-    let first = 16;
+    let first = 17;
     let count = arg_count(args) - first;
     if count < 1 || count > 4 {
-        say(io, "usage: stage <anthropic|openai|mock> <key file> <roots.pem> <host> <ip> <port> <tls|plain> <model> <system file> <prompt file> <out dir> <max steps> <max millionths of a dollar> <tokens an answer> <prices: in,out,made,read> <prefix=ro|rw=names=command> (1 to 4)\n");
+        say(io, "usage: stage <anthropic|openai|mock> <key file> <roots.pem> <host> <ip> <port> <tls|plain> <model> <system file> <prompt file> <out dir> <max steps> <max millionths of a dollar> <tokens an answer> <thinking: default|disabled|adaptive> <prices: in,out,made,read> <prefix=ro|rw=names=command> (1 to 4)\n");
         return 2;
     }
     var kind = model.k_openai();
@@ -128,7 +128,14 @@ fn go[&h, &f, &n, &c, &x, &i, &g](heap: &!h Heap, fs: &f Fs(""), net: &n Net("")
     let max_steps = stage.nat(arg(args, 12));
     let max_micro = stage.nat(arg(args, 13));
     let answer_tokens = stage.nat(arg(args, 14));
-    let prices = arg(args, 15);
+    let prices = arg(args, 16);
+    var thinking = arg(args, 15);
+    if bytes.equal(thinking, "default") {
+        thinking = thinking[0..0];
+    } else if !bytes.equal(thinking, "disabled") && !bytes.equal(thinking, "adaptive") {
+        say(io, "the thinking is default, disabled or adaptive\n");
+        return 2;
+    }
     if port < 1 || max_steps < 1 || max_micro < 1 || answer_tokens < 1 || stage.micro(0, 0, 0, 0, prices) < 0 || !secure && !bytes.equal(arg(args, 7), "plain") {
         say(io, "a number, the prices or tls|plain is not what it must be\n");
         return 2;
@@ -229,7 +236,7 @@ fn go[&h, &f, &n, &c, &x, &i, &g](heap: &!h Heap, fs: &f Fs(""), net: &n Net("")
                                         if kind == model.k_mock() {
                                             key = buffer.bytes(kr);
                                         }
-                                        let (ok, m1, f1, tin, tout, made, read, why, status) = model.ask_counted(heap, net, clock, io, kind, arg(args, 4), arg(args, 5), port, secure, arg(args, 8), key, buffer.bytes(rb), contents(eb), answer_tokens, 600000, buffer.bytes(cb), buffer.bytes(tb), true);
+                                        let (ok, m1, f1, tin, tout, made, read, why, status) = model.ask_counted(heap, net, clock, io, kind, arg(args, 4), arg(args, 5), port, secure, arg(args, 8), key, buffer.bytes(rb), contents(eb), answer_tokens, 600000, buffer.bytes(cb), buffer.bytes(tb), true, thinking);
                                         buffer.drop(heap, m);
                                         m = m1;
                                         fin = f1;

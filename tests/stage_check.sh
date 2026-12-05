@@ -11,7 +11,7 @@ w=$(mktemp -d "${TMPDIR:-/tmp}/stage_check.XXXXXX") || exit 2
 n=0; bad=0
 ok() { n=$((n + 1)); if [ "$1" = "$2" ]; then :; else bad=$((bad + 1)); echo "FAIL $3: got '$1', wanted '$2'"; fi; }
 fresh() { rm -rf "$w/run" "$w/src" "$w/out"; mkdir -p "$w/run" "$w/src" "$w/out"; printf 'alpha\nbeta\n' > "$w/src/a.txt"; : > "$w/sys"; printf 'do it' > "$w/prompt"; }
-stage() { build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" "$1" "$2" 100 1000,5000,1250,100 "src_=ro=seek,list,peek=$TOOLS_MCP --root $w/src" "run_=rw=seek,list,peek,write,replace=$TOOLS_MCP --root $w/run" > "$w/log" 2>&1; echo $?; }
+stage() { build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" "$1" "$2" 100 default 1000,5000,1250,100 "src_=ro=seek,list,peek=$TOOLS_MCP --root $w/src" "run_=rw=seek,list,peek,write,replace=$TOOLS_MCP --root $w/run" > "$w/log" 2>&1; echo $?; }
 
 # 1. a read on the read-only server, a write there (not offered), a write on the other, a tool that was left out; then an answer
 fresh
@@ -57,12 +57,13 @@ ok "$(cat "$w/out/end.txt")" model-failed "the model stops answering: end.txt"
 
 # 4. a server that cannot be run, and bad command lines
 fresh
-ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 1,1,1,1 "x_=ro=*=/nonexistent/mcp" > "$w/log" 2>&1; echo $?)" 7 "no server: status"
+ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 default 1,1,1,1 "x_=ro=*=/nonexistent/mcp" > "$w/log" 2>&1; echo $?)" 7 "no server: status"
 ok "$(cat "$w/out/end.txt")" tools-unavailable "no server: end.txt"
-ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 1,1,1,1 "X=ro=*=true" > /dev/null 2>&1; echo $?)" 2 "a bad server argument"
-ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 1,1,1 "x_=ro=*=true" > /dev/null 2>&1; echo $?)" 2 "three prices"
-ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 1,1,1,1 > /dev/null 2>&1; echo $?)" 2 "no server at all"
-ok "$(build/stage mock "$w/nofile" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 1,1,1,1 "x_=ro=*=true" > /dev/null 2>&1; echo $?)" 2 "a script that is not there"
+ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 default 1,1,1,1 "X=ro=*=true" > /dev/null 2>&1; echo $?)" 2 "a bad server argument"
+ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 default 1,1,1 "x_=ro=*=true" > /dev/null 2>&1; echo $?)" 2 "three prices"
+ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 default 1,1,1,1 > /dev/null 2>&1; echo $?)" 2 "no server at all"
+ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 hard 1,1,1,1 "x_=ro=*=true" > /dev/null 2>&1; echo $?)" 2 "a thinking that is not one"
+ok "$(build/stage mock "$w/nofile" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 default 1,1,1,1 "x_=ro=*=true" > /dev/null 2>&1; echo $?)" 2 "a script that is not there"
 rm -rf "$w"
 echo "stage_check: $((n - bad)) of $n"
 [ "$bad" = 0 ]
