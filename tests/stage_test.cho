@@ -1,0 +1,132 @@
+edition 9;
+
+import std.buffer;
+import std.bytes;
+import std.test;
+import stage;
+
+fn test_a_server_argument_is_four_parts_and_the_command_keeps_its_equals_signs() -> [] int {
+    let sv = "src_=ro=seek,peek=/bin/mcp --root=/w x=1";
+    let (a0, b0) = stage.part(sv, 0);
+    let (a1, b1) = stage.part(sv, 1);
+    let (a2, b2) = stage.part(sv, 2);
+    let (a3, b3) = stage.part(sv, 3);
+    test.assert(bytes.equal(sv[a0..b0], "src_"));
+    test.assert(bytes.equal(sv[a1..b1], "ro"));
+    test.assert(bytes.equal(sv[a2..b2], "seek,peek"));
+    test.assert(bytes.equal(sv[a3..b3], "/bin/mcp --root=/w x=1"));
+    let (a4, b4) = stage.part(sv, 4);
+    let (a5, b5) = stage.part(sv, 0 - 1);
+    let (a6, b6) = stage.part("a=ro=b", 3);
+    let (a7, b7) = stage.part("a=ro=b", 2);
+    test.assert_eq(a4 + a5 + a6 + a7, 0 - 4);
+    test.assert(stage.well_made(sv));
+    test.assert(stage.well_made("a1_=rw=*=c"));
+    test.assert(!stage.well_made("=ro=*=c"));
+    test.assert(!stage.well_made("A=ro=*=c"));
+    test.assert(!stage.well_made("a-b=ro=*=c"));
+    test.assert(!stage.well_made("a=rx=*=c"));
+    test.assert(!stage.well_made("a=ro==c"));
+    test.assert(!stage.well_made("a=ro=*="));
+    test.assert(!stage.well_made("a=ro=*"));
+    test.assert(!stage.well_made("abcdefghijklmnopq=ro=*=c"));
+    test.assert(stage.well_made("abcdefghijklmnop=ro=*=c"));
+    test.assert(!stage.well_made(""));
+    return 0;
+}
+
+fn test_numbers_names_and_prefixes() -> [] int {
+    test.assert_eq(stage.nat("0"), 0);
+    test.assert_eq(stage.nat("120000"), 120000);
+    test.assert_eq(stage.nat("999999999999999"), 999999999999999);
+    test.assert_eq(stage.nat("1000000000000000"), 0 - 1);
+    test.assert_eq(stage.nat(""), 0 - 1);
+    test.assert_eq(stage.nat("12a"), 0 - 1);
+    test.assert_eq(stage.nat("-1"), 0 - 1);
+    test.assert_eq(stage.number_at("7,8,9", 0), 7);
+    test.assert_eq(stage.number_at("7,8,9", 2), 9);
+    test.assert_eq(stage.number_at("7,8,9", 3), 0 - 1);
+    test.assert_eq(stage.number_at("7,,9", 1), 0 - 1);
+    test.assert(stage.listed("*", "anything"));
+    test.assert(stage.listed("seek,peek", "peek"));
+    test.assert(stage.listed("seek,peek", "seek"));
+    test.assert(!stage.listed("seek,peek", "pee"));
+    test.assert(!stage.listed("seek,peek", "seek,peek"));
+    test.assert(!stage.listed("seek,peek", ""));
+    test.assert(stage.begins("src_peek", "src_"));
+    test.assert(!stage.begins("src_", "src_"));
+    test.assert(!stage.begins("run_peek", "src_"));
+    test.assert(!stage.begins("sr", "src_"));
+    return 0;
+}
+
+fn test_a_step_costs_what_the_prices_say_rounded_up() -> [] int {
+    test.assert_eq(stage.micro(0, 0, 0, 0, "1000,5000,1250,100"), 0);
+    test.assert_eq(stage.micro(1000000, 0, 0, 0, "1000,5000,1250,100"), 1000000);
+    test.assert_eq(stage.micro(0, 1000, 0, 0, "1000,5000,1250,100"), 5000);
+    test.assert_eq(stage.micro(0, 0, 1000, 0, "1000,5000,1250,100"), 1250);
+    test.assert_eq(stage.micro(0, 0, 0, 1000, "1000,5000,1250,100"), 100);
+    test.assert_eq(stage.micro(1, 0, 0, 0, "1000,5000,1250,100"), 1);
+    test.assert_eq(stage.micro(0, 0, 0, 1, "1000,5000,1250,100"), 1);
+    test.assert_eq(stage.micro(74437, 11317, 0, 0, "3000,15000,3750,300"), 393066);
+    test.assert_eq(stage.micro(1, 1, 1, 1, "1000,5000,1250"), 0 - 1);
+    test.assert_eq(stage.micro(1, 1, 1, 1, "1000,5000,x,100"), 0 - 1);
+    test.assert_eq(stage.micro(0 - 1, 1, 1, 1, "1,1,1,1"), 0 - 1);
+    test.assert_eq(stage.micro(1, 1, 1, 1000000001, "1,1,1,1"), 0 - 1);
+    test.assert_eq(stage.micro(1, 1, 1, 1, "1,1,1,1000000001"), 0 - 1);
+    return 0;
+}
+
+fn test_only_the_named_tools_are_kept_and_only_an_offered_tool_is_one[&h](heap: &!h Heap) -> [heap] int {
+    let tools = "[{\"name\":\"seek\",\"description\":\"d1\",\"schema\":\"{}\"},{\"name\":\"write\",\"description\":\"d2\",\"schema\":\"{}\"},{\"name\":\"peek\",\"description\":\"d3\",\"schema\":\"{}\"}]";
+    let kept = stage.only(heap, tools, "peek,seek");
+    borrow kept as &kb in {
+        test.assert(bytes.equal(buffer.bytes(kb), "[{\"name\":\"seek\",\"description\":\"d1\",\"schema\":\"{}\"},{\"name\":\"peek\",\"description\":\"d3\",\"schema\":\"{}\"}]"));
+        test.assert(stage.offered(heap, buffer.bytes(kb), "peek"));
+        test.assert(!stage.offered(heap, buffer.bytes(kb), "write"));
+        test.assert(!stage.offered(heap, buffer.bytes(kb), "pee"));
+        test.assert(!stage.offered(heap, buffer.bytes(kb), ""));
+    }
+    buffer.drop(heap, kept);
+    let all = stage.only(heap, tools, "*");
+    borrow all as &ab in {
+        test.assert(bytes.equal(buffer.bytes(ab), tools));
+    }
+    buffer.drop(heap, all);
+    let none = stage.only(heap, "not json", "*");
+    borrow none as &nb in {
+        test.assert(bytes.equal(buffer.bytes(nb), "[]"));
+    }
+    buffer.drop(heap, none);
+    test.assert(!stage.offered(heap, "{\"name\":\"peek\"}", "peek"));
+    return 0;
+}
+
+fn test_a_long_answer_is_cut_and_says_so[&h](heap: &!h Heap) -> [heap] int {
+    let short = stage.clipped(heap, "abc");
+    borrow short as &sb in {
+        test.assert(bytes.equal(buffer.bytes(sb), "abc"));
+    }
+    buffer.drop(heap, short);
+    let big = box_slice(heap, stage.most() + 5, byte_of(120));
+    borrow big as &bb in {
+        let exact = stage.clipped(heap, contents(bb)[0..stage.most()]);
+        borrow exact as &eb in {
+            test.assert_eq(len(buffer.bytes(eb)), stage.most());
+        }
+        buffer.drop(heap, exact);
+        let cut = stage.clipped(heap, contents(bb));
+        borrow cut as &cb in {
+            test.assert(len(buffer.bytes(cb)) > stage.most());
+            test.assert(len(buffer.bytes(cb)) < stage.most() + 100);
+            test.assert(bytes.find(buffer.bytes(cb), "the answer had 100005 bytes") == stage.most() + 12);
+        }
+        buffer.drop(heap, cut);
+    }
+    unbox_slice(heap, big);
+    test.assert(bytes.equal(stage.end_word(0), "done"));
+    test.assert(bytes.equal(stage.end_word(4), "out-of-budget"));
+    test.assert(bytes.equal(stage.end_word(7), "tools-unavailable"));
+    test.assert(bytes.equal(stage.end_word(1), "usage"));
+    return 0;
+}

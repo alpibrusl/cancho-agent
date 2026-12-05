@@ -51,20 +51,32 @@ pub fn e_refused() -> [] int {
 // `kind`: `k_*`; for `k_mock` nothing else is used but `key` (the script) and `conv`. `host` is the name (the `Host` header and the certificate's), `ip` where it is, `secure` TLS or plain TCP (a local server). `key` may be empty (a local server needs none).
 // Gives (the answer was read, the assistant message, why it stopped (`msg.fin_*`), tokens used, why not (`e_*`), the HTTP status).
 pub fn ask[&h, &n, &c, &i, &ho, &ip, &mo, &k, &r, &en, &cv, &tl](heap: &!h Heap, net: &n Net(""), clock: &c Clock, io: &!i Io, kind: int, host: &ho [byte], ip: &ip [byte], port: int, secure: bool, model: &mo [byte], key: &k [byte], roots: &r [byte], entropy: &en [byte], max_tokens: int, timeout_ms: int, conv: &cv [byte], tools: &tl [byte]) -> [heap, net_out(""), conn_read, conn_write, poll, clock] (bool, buffer.Buffer, int, int, int, int) {
+    let (ok, message, fin, tin, tout, made, read, why, status) = ask_counted(heap, net, clock, io, kind, host, ip, port, secure, model, key, roots, entropy, max_tokens, timeout_ms, conv, tools, false);
+    return (ok, message, fin, tin + tout, why, status);
+}
+
+// `ask`, with the tokens apart, as the bill counts them: (the answer was read, the assistant message, why it stopped, tokens in, tokens out, tokens written to the provider's
+// cache, tokens read from it, why not, the HTTP status). With `cache` an Anthropic request asks for the request to be kept for the next one (`anthropic.request_cached`); the
+// other kinds take no notice of it and say 0 for both cache counts (the mock says its 10 tokens as tokens in).
+pub fn ask_counted[&h, &n, &c, &i, &ho, &ip, &mo, &k, &r, &en, &cv, &tl](heap: &!h Heap, net: &n Net(""), clock: &c Clock, io: &!i Io, kind: int, host: &ho [byte], ip: &ip [byte], port: int, secure: bool, model: &mo [byte], key: &k [byte], roots: &r [byte], entropy: &en [byte], max_tokens: int, timeout_ms: int, conv: &cv [byte], tools: &tl [byte], cache: bool) -> [heap, net_out(""), conn_read, conn_write, poll, clock] (bool, buffer.Buffer, int, int, int, int, int, int, int) {
     if kind == k_mock() {
         let (mok, mm, mf, mt) = mock.reply(heap, key, conv);
         var mwhy = e_none();
         if !mok {
             mwhy = e_status();
         }
-        return (mok, mm, mf, mt, mwhy, 200);
+        return (mok, mm, mf, mt, 0, 0, 0, mwhy, 200);
     }
     var body = buffer.empty(heap, 16);
     var path = "/v1/chat/completions";
     var headers = buffer.empty(heap, 256);
     if kind == k_anthropic() {
         buffer.drop(heap, body);
-        body = anthropic.request(heap, model, max_tokens, conv, tools);
+        if cache {
+            body = anthropic.request_cached(heap, model, max_tokens, conv, tools);
+        } else {
+            body = anthropic.request(heap, model, max_tokens, conv, tools);
+        }
         path = "/v1/messages";
         if len(key) > 0 {
             headers = buffer.append(heap, headers, "x-api-key: ");
@@ -85,7 +97,10 @@ pub fn ask[&h, &n, &c, &i, &ho, &ip, &mo, &k, &r, &en, &cv, &tl](heap: &!h Heap,
     var ok = false;
     var message = buffer.empty(heap, 8);
     var fin = 3;
-    var tokens = 0;
+    var tin = 0;
+    var tout = 0;
+    var made = 0;
+    var read = 0;
     var why = e_transport();
     var status = 0;
     borrow body as &bb in {
@@ -101,14 +116,19 @@ pub fn ask[&h, &n, &c, &i, &ho, &ip, &mo, &k, &r, &en, &cv, &tl](heap: &!h Heap,
                             buffer.drop(heap, message);
                             message = m1;
                             fin = f1;
-                            tokens = a1 + b1;
+                            tin = a1;
+                            tout = b1;
+                            let (c1, d1) = anthropic.counts(heap, buffer.bytes(ob));
+                            made = c1;
+                            read = d1;
                         } else {
                             let (o2, m2, f2, a2, b2) = openai.reply(heap, buffer.bytes(ob));
                             ok = o2;
                             buffer.drop(heap, message);
                             message = m2;
                             fin = f2;
-                            tokens = a2 + b2;
+                            tin = a2;
+                            tout = b2;
                         }
                     }
                     buffer.drop(heap, out);
@@ -128,5 +148,5 @@ pub fn ask[&h, &n, &c, &i, &ho, &ip, &mo, &k, &r, &en, &cv, &tl](heap: &!h Heap,
     }
     buffer.drop(heap, body);
     buffer.drop(heap, headers);
-    return (ok, message, fin, tokens, why, status);
+    return (ok, message, fin, tin, tout, made, read, why, status);
 }

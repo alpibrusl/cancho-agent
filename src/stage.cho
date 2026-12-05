@@ -1,0 +1,230 @@
+edition 9;
+
+module stage;
+
+import std.buffer;
+import std.bytes;
+import std.json;
+import msg;
+
+// What `bin/stage` decides that is not I/O (cancho-agent, docs/design.md section 9), pure, so it is tested without a model or a server: how a server is named on the command line,
+// which of a server's tools are offered, which server a call belongs to, what a step cost, and how long a tool's answer may be.
+
+// A server is one argument, `<prefix>=<ro|rw>=<names>=<command>`: the prefix put before each of its tools' names, whether only its read-only tools are offered, the tools offered
+// (names apart by commas, or `*` for all), and the command that runs it. Part `k` (0 to 3) as (start, end); the command is everything after the third `=`, so it may hold more. (-1, -1)
+// when the argument has fewer parts or `k` is not one.
+pub fn part[&t](text: &t [byte], k: int) -> [] (int, int) {
+    if k < 0 || k > 3 {
+        return (0 - 1, 0 - 1);
+    }
+    var start = 0;
+    var seen = 0;
+    var i = 0;
+    while i < len(text) {
+        if int_of(text[i]) == 61 && seen < 3 {
+            if seen == k {
+                return (start, i);
+            }
+            seen = seen + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    if seen == 3 && k == 3 {
+        return (start, len(text));
+    }
+    return (0 - 1, 0 - 1);
+}
+
+// A server argument is well made: four parts, a prefix of 1 to 16 bytes of a-z, 0-9 and `_`, `ro` or `rw`, names and a command that are not empty.
+pub fn well_made[&t](text: &t [byte]) -> [] bool {
+    let (a0, b0) = part(text, 0);
+    let (a1, b1) = part(text, 1);
+    let (a2, b2) = part(text, 2);
+    let (a3, b3) = part(text, 3);
+    if a0 < 0 || a1 < 0 || a2 < 0 || a3 < 0 || b0 - a0 < 1 || b0 - a0 > 16 || b2 <= a2 || b3 <= a3 {
+        return false;
+    }
+    var i = a0;
+    while i < b0 {
+        let c = int_of(text[i]);
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return bytes.equal(text[a1..b1], "ro") || bytes.equal(text[a1..b1], "rw");
+}
+
+// The number a text of 1 to 15 digits says, or -1.
+pub fn nat[&t](text: &t [byte]) -> [] int {
+    if len(text) < 1 || len(text) > 15 {
+        return 0 - 1;
+    }
+    var v = 0;
+    var i = 0;
+    while i < len(text) {
+        let c = int_of(text[i]);
+        if c < 48 || c > 57 {
+            return 0 - 1;
+        }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    return v;
+}
+
+// Number `k` (from 0) of numbers apart by commas, or -1.
+pub fn number_at[&t](text: &t [byte], k: int) -> [] int {
+    var start = 0;
+    var seen = 0;
+    var i = 0;
+    while i <= len(text) {
+        if i == len(text) || int_of(text[i]) == 44 {
+            if seen == k {
+                return nat(text[start..i]);
+            }
+            seen = seen + 1;
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+// `names` (apart by commas, or `*`) holds `name`.
+pub fn listed[&a, &b](names: &a [byte], name: &b [byte]) -> [] bool {
+    if bytes.equal(names, "*") {
+        return true;
+    }
+    var start = 0;
+    var i = 0;
+    while i <= len(names) {
+        if i == len(names) || int_of(names[i]) == 44 {
+            if bytes.equal(names[start..i], name) {
+                return true;
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// `name` begins with `prefix` and has more after it.
+pub fn begins[&a, &b](name: &a [byte], prefix: &b [byte]) -> [] bool {
+    return len(name) > len(prefix) && bytes.equal(name[0..len(prefix)], prefix);
+}
+
+// What a step cost, in millionths of a dollar, from its four counts of tokens and the operator's four prices (`prices`: billionths of a dollar a token in, out, written to the
+// cache, read from it, apart by commas; a dollar a million tokens is 1000). -1 when a price is missing or a count is under 0 or over a thousand million.
+pub fn micro[&p](tin: int, tout: int, made: int, read: int, prices: &p [byte]) -> [] int {
+    let p0 = number_at(prices, 0);
+    let p1 = number_at(prices, 1);
+    let p2 = number_at(prices, 2);
+    let p3 = number_at(prices, 3);
+    let top = 1000000000;
+    if p0 < 0 || p1 < 0 || p2 < 0 || p3 < 0 || p0 > top || p1 > top || p2 > top || p3 > top {
+        return 0 - 1;
+    }
+    if tin < 0 || tout < 0 || made < 0 || read < 0 || tin > top || tout > top || made > top || read > top {
+        return 0 - 1;
+    }
+    return (tin * p0 + tout * p1 + made * p2 + read * p3 + 999) / 1000;
+}
+
+// Of neutral tools (`msg`'s `[{"name","description","schema"}]`), the ones whose name `names` holds. Tools that are not that shape give none.
+pub fn only[&h, &t, &n](heap: &!h Heap, tools: &t [byte], names: &n [byte]) -> [heap] buffer.Buffer {
+    let tape = box_slice(heap, 3 * len(tools) + 3, 0);
+    var tape_w = tape;
+    var out = msg.empty(heap);
+    borrow mut tape_w as &!tw in {
+        let tp = contents(tw);
+        if json.parse(tools, tp) >= 0 && json.is_array(tp, 0) {
+            var k = 0;
+            while k < json.count(tp, 0) {
+                let t = json.at(tp, 0, k);
+                let name = msg.string_of(heap, tools, tp, json.get(tools, tp, t, "name"));
+                let desc = msg.string_of(heap, tools, tp, json.get(tools, tp, t, "description"));
+                let schema = msg.string_of(heap, tools, tp, json.get(tools, tp, t, "schema"));
+                borrow name as &nb in {
+                    if len(buffer.bytes(nb)) > 0 && listed(names, buffer.bytes(nb)) {
+                        borrow desc as &db in {
+                            borrow schema as &sb in {
+                                out = msg.push(heap, out, msg.tool_def(heap, buffer.bytes(nb), buffer.bytes(db), buffer.bytes(sb)));
+                            }
+                        }
+                    }
+                }
+                buffer.drop(heap, name);
+                buffer.drop(heap, desc);
+                buffer.drop(heap, schema);
+                k = k + 1;
+            }
+        }
+    }
+    unbox_slice(heap, tape_w);
+    return out;
+}
+
+// Neutral tools hold one named `name`: a call is run only for a tool that was offered, whatever the model says a tool is called.
+pub fn offered[&h, &t, &n](heap: &!h Heap, tools: &t [byte], name: &n [byte]) -> [heap] bool {
+    let tape = box_slice(heap, 3 * len(tools) + 3, 0);
+    var tape_w = tape;
+    var found = false;
+    borrow mut tape_w as &!tw in {
+        let tp = contents(tw);
+        if json.parse(tools, tp) >= 0 && json.is_array(tp, 0) {
+            var k = 0;
+            while k < json.count(tp, 0) {
+                if json.string_equals(tools, tp, json.get(tools, tp, json.at(tp, 0, k), "name"), name) {
+                    found = true;
+                }
+                k = k + 1;
+            }
+        }
+    }
+    unbox_slice(heap, tape_w);
+    return found;
+}
+
+// The most of a tool's answer that is given to the model.
+pub fn most() -> [] int {
+    return 100000;
+}
+
+// A tool's answer as the model is given it: whole, or its first `most()` bytes and a line that says it was cut and how long it was (the tools have their own ways to read a
+// part: the model is told to use them).
+pub fn clipped[&h, &t](heap: &!h Heap, text: &t [byte]) -> [heap] buffer.Buffer {
+    if len(text) <= most() {
+        return buffer.append(heap, buffer.empty(heap, len(text) + 1), text);
+    }
+    var out = buffer.append(heap, buffer.empty(heap, most() + 128), text[0..most()]);
+    out = buffer.append(heap, out, "\n[cut here: the answer had ");
+    out = buffer.push_nat(heap, out, len(text));
+    out = buffer.append(heap, out, " bytes. Ask for a smaller part.]");
+    return out;
+}
+
+// How a run ended, as the word written to `end.txt` and the program's exit status (0 only for `done`).
+pub fn end_word(code: int) -> [] &static [byte] {
+    if code == 0 {
+        return "done";
+    }
+    if code == 3 {
+        return "too-many-steps";
+    }
+    if code == 4 {
+        return "out-of-budget";
+    }
+    if code == 5 {
+        return "cut-off";
+    }
+    if code == 6 {
+        return "model-failed";
+    }
+    if code == 7 {
+        return "tools-unavailable";
+    }
+    return "usage";
+}
