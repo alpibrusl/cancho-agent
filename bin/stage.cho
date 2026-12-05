@@ -1,0 +1,392 @@
+edition 9;
+
+import std.buffer;
+import std.bytes;
+import std.io;
+import agent;
+import mcp;
+import mcp_stdio;
+import model;
+import msg;
+import stage;
+
+// stage <anthropic|openai|mock> <key file> <roots.pem> <host> <ip> <port> <tls|plain> <model> <system file> <prompt file> <out dir> <max steps> <max millionths of a dollar>
+//       <tokens an answer> <prices> <server> [<server> [<server> [<server>]]]
+//
+// One piece of work done by a model with tools, from a file to the end (cancho-agent, docs/design.md section 9). The loop: the model is asked, the tools it asks for are run, their
+// answers go back, until it answers with no call or a bound is reached. What happens after each answer is `agent.decide`'s; this program is the I/O it leaves to its caller.
+//
+// The tools are MCP servers' (stdio, a process per request: `mcp_stdio`), each `<prefix>=<ro|rw>=<names>=<command>` (`stage.part`). The operator names them, their commands and
+// what each may touch (a server's own root); the model names only a tool that was offered and its arguments. A call for anything else is answered "no such tool" and no server is run.
+// For `mock` the key file is the script (`mock`), and no host is reached.
+//
+// The key is read from its file and goes to the provider's host only. `prices` is the operator's word (`stage.micro`); the bound on money is counted with it after each answer, so
+// a run ends at most one answer over it.
+//
+// In <out dir> (which exists): `conversation.json` (the neutral conversation, written again after every step), `usage.tsv` (a line a step: step, tokens in, out, written to the
+// cache, read from it, millionths of a dollar), `last.txt` (the last answer's text), `end.txt` (one word, `stage.end_word`). A line a step on standard output.
+// Exit: 0 done; 3 too many steps; 4 out of budget; 5 an answer cut off; 6 the model did not answer; 7 a server did not give its tools; 2 a bad command line.
+
+fn say[&i, &t](io: &!i Io, text: &t [byte]) -> [io_write] int {
+    return io.write_all(io, text);
+}
+
+fn say_nat[&h, &i](heap: &!h Heap, io: &!i Io, n: int) -> [heap, io_write] int {
+    let t = buffer.push_nat(heap, buffer.empty(heap, 16), n);
+    borrow t as &tb in {
+        say(io, buffer.bytes(tb));
+    }
+    buffer.drop(heap, t);
+    return 0;
+}
+
+fn slurp[&h, &f, &p](heap: &!h Heap, fs: &f Fs(""), path: &p [byte], cap: int) -> [heap, fs_read("")] (buffer.Buffer, bool) {
+    let store = box_slice(heap, cap, byte_of(0));
+    var out = buffer.empty(heap, 16);
+    var ok = false;
+    var store_w = store;
+    borrow mut store_w as &!sw in {
+        let n = fs_read(fs, path, contents(sw));
+        if n >= 0 {
+            ok = true;
+            out = buffer.append(heap, out, contents(sw)[0..n]);
+        }
+    }
+    unbox_slice(heap, store_w);
+    return (out, ok);
+}
+
+fn put[&h, &f, &d, &n, &t](heap: &!h Heap, fs: &f Fs(""), dir: &d [byte], name: &n [byte], text: &t [byte]) -> [heap, fs_write("")] int {
+    var path = buffer.append(heap, buffer.empty(heap, 64), dir);
+    path = buffer.append(heap, path, "/");
+    path = buffer.append(heap, path, name);
+    var code = 0;
+    borrow path as &pb in {
+        code = fs_write(fs, buffer.bytes(pb), text);
+    }
+    buffer.drop(heap, path);
+    return code;
+}
+
+fn trimmed[&t](text: &t [byte]) -> [] &t [byte] {
+    var b = len(text);
+    while b > 0 && (int_of(text[b - 1]) == 32 || int_of(text[b - 1]) >= 9 && int_of(text[b - 1]) <= 13) {
+        b = b - 1;
+    }
+    return text[0..b];
+}
+
+// One tool call, answered as the tool message that goes back to the model. `first` is the index of the first server argument, `count` how many there are, `eras` what each speaks.
+fn answer[&h, &c, &x, &g, &e, &t, &i, &n, &a](heap: &!h Heap, clock: &c Clock, exec: &x Exec(""), args: &g Args, first: int, count: int, eras: &e [int], tools: &t [byte], id: &i [byte], name: &n [byte], cargs: &a [byte]) -> [heap, args, clock, poll, exec("")] buffer.Buffer {
+    var text = buffer.append(heap, buffer.empty(heap, 64), "No such tool. The tools are the ones you were given.");
+    if stage.offered(heap, tools, name) {
+        var s = 0;
+        var sent = false;
+        while s < count && !sent {
+            let sv = arg(args, first + s);
+            let (p0, p1) = stage.part(sv, 0);
+            let (c0, c1) = stage.part(sv, 3);
+            if stage.begins(name, sv[p0..p1]) {
+                sent = true;
+                let (code, failed, got) = mcp_stdio.call_tool(heap, clock, exec, sv[c0..c1], eras[s], name[p1 - p0..len(name)], cargs, 120000);
+                buffer.drop(heap, text);
+                borrow got as &gb in {
+                    text = stage.clipped(heap, buffer.bytes(gb));
+                }
+                buffer.drop(heap, got);
+            }
+            s = s + 1;
+        }
+    }
+    var out = buffer.empty(heap, 8);
+    borrow text as &xb in {
+        buffer.drop(heap, out);
+        out = msg.tool_message(heap, id, name, buffer.bytes(xb));
+    }
+    buffer.drop(heap, text);
+    return out;
+}
+
+fn go[&h, &f, &n, &c, &x, &i, &g](heap: &!h Heap, fs: &f Fs(""), net: &n Net(""), clock: &c Clock, exec: &x Exec(""), io: &!i Io, args: &g Args) -> [heap, args, fs_read(""), fs_write(""), net_out(""), conn_read, conn_write, poll, clock, exec(""), io_write] int {
+    let first = 16;
+    let count = arg_count(args) - first;
+    if count < 1 || count > 4 {
+        say(io, "usage: stage <anthropic|openai|mock> <key file> <roots.pem> <host> <ip> <port> <tls|plain> <model> <system file> <prompt file> <out dir> <max steps> <max millionths of a dollar> <tokens an answer> <prices: in,out,made,read> <prefix=ro|rw=names=command> (1 to 4)\n");
+        return 2;
+    }
+    var kind = model.k_openai();
+    if bytes.equal(arg(args, 1), "anthropic") {
+        kind = model.k_anthropic();
+    } else if bytes.equal(arg(args, 1), "mock") {
+        kind = model.k_mock();
+    } else if !bytes.equal(arg(args, 1), "openai") {
+        say(io, "the kind is anthropic, openai or mock\n");
+        return 2;
+    }
+    let port = stage.nat(arg(args, 6));
+    let secure = bytes.equal(arg(args, 7), "tls");
+    let max_steps = stage.nat(arg(args, 12));
+    let max_micro = stage.nat(arg(args, 13));
+    let answer_tokens = stage.nat(arg(args, 14));
+    let prices = arg(args, 15);
+    if port < 1 || max_steps < 1 || max_micro < 1 || answer_tokens < 1 || stage.micro(0, 0, 0, 0, prices) < 0 || !secure && !bytes.equal(arg(args, 7), "plain") {
+        say(io, "a number, the prices or tls|plain is not what it must be\n");
+        return 2;
+    }
+    var s = 0;
+    while s < count {
+        if !stage.well_made(arg(args, first + s)) {
+            say(io, "a server is <prefix>=<ro|rw>=<names>=<command>\n");
+            return 2;
+        }
+        s = s + 1;
+    }
+    let (key_raw, kok) = slurp(heap, fs, arg(args, 2), 1048576);
+    let (roots, rok) = slurp(heap, fs, arg(args, 3), 4194304);
+    let (system, sok) = slurp(heap, fs, arg(args, 9), 1048576);
+    let (prompt, pok) = slurp(heap, fs, arg(args, 10), 4194304);
+    var rc = 2;
+    if !kok || !sok || !pok || !rok && kind != model.k_mock() {
+        say(io, "a file could not be read (the key, the roots, the system text or the prompt)\n");
+    } else {
+        var entropy = box_slice(heap, 32, byte_of(0));
+        borrow mut entropy as &!ew in {
+            fs_read(fs, "/dev/urandom", contents(ew));
+        }
+        region r {
+            let eras = alloc_slice[r](4, 0);
+            // the tools of every server
+            var tools = msg.empty(heap);
+            var have = true;
+            s = 0;
+            while s < count {
+                let sv = arg(args, first + s);
+                let (p0, p1) = stage.part(sv, 0);
+                let (m0, m1) = stage.part(sv, 1);
+                let (n0, n1) = stage.part(sv, 2);
+                let (c0, c1) = stage.part(sv, 3);
+                eras[s] = mcp_stdio.detect(heap, clock, exec, sv[c0..c1], 20000);
+                let (code, got) = mcp_stdio.list_tools(heap, clock, exec, sv[c0..c1], eras[s], bytes.equal(sv[m0..m1], "ro"), 20000);
+                if code != mcp_stdio.ok() || eras[s] < 0 {
+                    have = false;
+                    say(io, "no tools from the server ");
+                    say(io, sv[p0..p1]);
+                    say(io, "\n");
+                }
+                var kept = buffer.empty(heap, 8);
+                borrow got as &gb in {
+                    buffer.drop(heap, kept);
+                    kept = stage.only(heap, buffer.bytes(gb), sv[n0..n1]);
+                }
+                buffer.drop(heap, got);
+                var named = buffer.empty(heap, 8);
+                borrow kept as &kb in {
+                    buffer.drop(heap, named);
+                    named = mcp.prefixed(heap, buffer.bytes(kb), sv[p0..p1]);
+                }
+                buffer.drop(heap, kept);
+                var joined = buffer.empty(heap, 8);
+                borrow tools as &tb in {
+                    borrow named as &nb in {
+                        buffer.drop(heap, joined);
+                        joined = mcp.join_arrays(heap, buffer.bytes(tb), buffer.bytes(nb));
+                    }
+                }
+                buffer.drop(heap, named);
+                buffer.drop(heap, tools);
+                tools = joined;
+                s = s + 1;
+            }
+            var conv = msg.empty(heap);
+            borrow system as &sb in {
+                if len(buffer.bytes(sb)) > 0 {
+                    conv = msg.push(heap, conv, msg.text_message(heap, "system", buffer.bytes(sb)));
+                }
+            }
+            borrow prompt as &pb in {
+                conv = msg.push(heap, conv, msg.text_message(heap, "user", buffer.bytes(pb)));
+            }
+            var usage = buffer.empty(heap, 256);
+            var steps = 0;
+            var spent = 0;
+            var going = have;
+            rc = 7;
+            while going {
+                steps = steps + 1;
+                var got = false;
+                var m = buffer.empty(heap, 8);
+                var fin = 3;
+                var tries = 0;
+                // a transport that failed, or a provider that is busy, is asked again, twice at most; nothing waits between (this program has no clock to sleep on)
+                while !got && tries < 3 {
+                    tries = tries + 1;
+                    borrow conv as &cb in {
+                        borrow tools as &tb in {
+                            borrow key_raw as &kr in {
+                                borrow roots as &rb in {
+                                    borrow entropy as &eb in {
+                                        var key = trimmed(buffer.bytes(kr));
+                                        if kind == model.k_mock() {
+                                            key = buffer.bytes(kr);
+                                        }
+                                        let (ok, m1, f1, tin, tout, made, read, why, status) = model.ask_counted(heap, net, clock, io, kind, arg(args, 4), arg(args, 5), port, secure, arg(args, 8), key, buffer.bytes(rb), contents(eb), answer_tokens, 600000, buffer.bytes(cb), buffer.bytes(tb), true);
+                                        buffer.drop(heap, m);
+                                        m = m1;
+                                        fin = f1;
+                                        got = ok;
+                                        let cost = stage.micro(tin, tout, made, read, prices);
+                                        if cost > 0 {
+                                            spent = spent + cost;
+                                        }
+                                        usage = buffer.push_nat(heap, usage, steps);
+                                        usage = buffer.append(heap, usage, "\t");
+                                        usage = buffer.push_nat(heap, usage, tin);
+                                        usage = buffer.append(heap, usage, "\t");
+                                        usage = buffer.push_nat(heap, usage, tout);
+                                        usage = buffer.append(heap, usage, "\t");
+                                        usage = buffer.push_nat(heap, usage, made);
+                                        usage = buffer.append(heap, usage, "\t");
+                                        usage = buffer.push_nat(heap, usage, read);
+                                        usage = buffer.append(heap, usage, "\t");
+                                        usage = buffer.push_nat(heap, usage, spent);
+                                        usage = buffer.append(heap, usage, "\n");
+                                        if !ok {
+                                            say(io, "step ");
+                                            say_nat(heap, io, steps);
+                                            say(io, ": no answer, status ");
+                                            say_nat(heap, io, status);
+                                            say(io, "\n");
+                                            if why != model.e_transport() && status != 429 && status < 500 {
+                                                tries = 3;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !got {
+                    buffer.drop(heap, m);
+                    rc = 6;
+                    going = false;
+                } else {
+                    var ncalls = 0;
+                    borrow m as &mb in {
+                        ncalls = msg.call_count(heap, buffer.bytes(mb));
+                    }
+                    say(io, "step ");
+                    say_nat(heap, io, steps);
+                    say(io, ": calls ");
+                    say_nat(heap, io, ncalls);
+                    say(io, ", spent ");
+                    say_nat(heap, io, spent);
+                    say(io, "\n");
+                    let d = agent.decide(steps, max_steps, spent, max_micro, fin, ncalls);
+                    var results = msg.empty(heap);
+                    if d == agent.d_run_tools() {
+                        var k = 0;
+                        borrow m as &mb in {
+                            borrow tools as &tb in {
+                                while k < ncalls {
+                                    let (id, name, cargs) = msg.call_at(heap, buffer.bytes(mb), k);
+                                    borrow id as &idb in {
+                                        borrow name as &nmb in {
+                                            borrow cargs as &cab in {
+                                                say(io, "  ");
+                                                say(io, buffer.bytes(nmb));
+                                                say(io, "\n");
+                                                results = msg.push(heap, results, answer(heap, clock, exec, args, first, count, eras, buffer.bytes(tb), buffer.bytes(idb), buffer.bytes(nmb), buffer.bytes(cab)));
+                                            }
+                                        }
+                                    }
+                                    buffer.drop(heap, id);
+                                    buffer.drop(heap, name);
+                                    buffer.drop(heap, cargs);
+                                    k = k + 1;
+                                }
+                            }
+                        }
+                    } else {
+                        going = false;
+                        rc = 0;
+                        if d == agent.d_too_many_steps() {
+                            rc = 3;
+                        } else if d == agent.d_out_of_budget() {
+                            rc = 4;
+                        } else if d == agent.d_cut_off() {
+                            rc = 5;
+                        }
+                        borrow m as &mb in {
+                            let last = msg.text_of(heap, buffer.bytes(mb));
+                            borrow last as &lb in {
+                                put(heap, fs, arg(args, 11), "last.txt", buffer.bytes(lb));
+                            }
+                            buffer.drop(heap, last);
+                        }
+                    }
+                    conv = msg.push(heap, conv, m);
+                    var joined = buffer.empty(heap, 8);
+                    borrow conv as &cb in {
+                        borrow results as &rb2 in {
+                            buffer.drop(heap, joined);
+                            joined = mcp.join_arrays(heap, buffer.bytes(cb), buffer.bytes(rb2));
+                        }
+                    }
+                    buffer.drop(heap, results);
+                    buffer.drop(heap, conv);
+                    conv = joined;
+                }
+                borrow conv as &cb in {
+                    put(heap, fs, arg(args, 11), "conversation.json", buffer.bytes(cb));
+                }
+                borrow usage as &ub in {
+                    put(heap, fs, arg(args, 11), "usage.tsv", buffer.bytes(ub));
+                }
+            }
+            put(heap, fs, arg(args, 11), "end.txt", stage.end_word(rc));
+            say(io, stage.end_word(rc));
+            say(io, "\n");
+            buffer.drop(heap, tools);
+            buffer.drop(heap, conv);
+            buffer.drop(heap, usage);
+        }
+        unbox_slice(heap, entropy);
+    }
+    buffer.drop(heap, key_raw);
+    buffer.drop(heap, roots);
+    buffer.drop(heap, system);
+    buffer.drop(heap, prompt);
+    return rc;
+}
+
+fn main(world: World) -> [] int {
+    let Split { io, ffi, fs, heap, args, net, clock, signals, exec, tty } = split(world);
+    release(ffi);
+    release(signals);
+    release(tty);
+    var status = 1;
+    borrow mut heap as &!h in {
+        borrow args as &g in {
+            borrow clock as &c in {
+                borrow exec as &x in {
+                    borrow fs as &f in {
+                        borrow net as &n in {
+                            borrow mut io as &!i in {
+                                status = go(h, f, n, c, x, i, g);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    release(heap);
+    release(args);
+    release(clock);
+    release(exec);
+    release(fs);
+    release(net);
+    release(io);
+    return status;
+}

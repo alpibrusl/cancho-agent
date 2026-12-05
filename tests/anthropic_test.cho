@@ -114,3 +114,27 @@ fn test_thinking_is_passed_over_and_a_refusal_is_no_answer[&h](heap: &!h Heap) -
     buffer.drop(heap, m4);
     return 0;
 }
+
+fn test_a_cached_request_says_so_and_the_cache_counts_are_read[&h](heap: &!h Heap) -> [heap] int {
+    let a = anthropic.request(heap, "m", 5, "[{\"role\":\"user\",\"text\":\"hi\"}]", "[]");
+    let b = anthropic.request_cached(heap, "m", 5, "[{\"role\":\"user\",\"text\":\"hi\"}]", "[]");
+    borrow a as &ab in {
+        borrow b as &bb in {
+            test.assert(bytes.find(buffer.bytes(ab), "cache_control") < 0);
+            test.assert(bytes.find(buffer.bytes(bb), "\"max_tokens\":5,\"cache_control\":{\"type\":\"ephemeral\"}") > 0);
+            test.assert_eq(len(buffer.bytes(bb)), len(buffer.bytes(ab)) + 37);
+        }
+    }
+    buffer.drop(heap, a);
+    buffer.drop(heap, b);
+    let (made, read) = anthropic.counts(heap, "{\"usage\":{\"input_tokens\":3,\"cache_creation_input_tokens\":120,\"cache_read_input_tokens\":4500,\"output_tokens\":2}}");
+    test.assert_eq(made, 120);
+    test.assert_eq(read, 4500);
+    let (m2, r2) = anthropic.counts(heap, "{\"usage\":{\"input_tokens\":3}}");
+    test.assert_eq(m2 + r2, 0);
+    let (m3, r3) = anthropic.counts(heap, "not json");
+    test.assert_eq(m3 + r3, 0);
+    let (m4, r4) = anthropic.counts(heap, "{\"usage\":{\"cache_read_input_tokens\":\"7\"}}");
+    test.assert_eq(m4 + r4, 0);
+    return 0;
+}

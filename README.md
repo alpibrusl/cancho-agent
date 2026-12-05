@@ -1,6 +1,6 @@
 # cancho-agent
 
-A provider-neutral agent library for [cancho](../cancho): a conversation and tool model, adapters for the model APIs, and the decisions of the agent loop, all pure and tested without a model. Private, built first for `cancho-ota` (the group-trip service), and meant to be reused (`cancho-code` has its own copy of the transport it was taken from).
+A provider-neutral agent library for [cancho](../cancho): a conversation and tool model, adapters for the model APIs, and the decisions of the agent loop, all pure and tested without a model. Built first for `cancho-ota` (the group-trip service), and meant to be reused (`cancho-code` has its own copy of the transport it was taken from).
 
 * `src/msg.cho` — the neutral conversation: a JSON array of `system`, `user`, `assistant` (with `calls`) and `tool` messages, kept as text so it can be stored and replayed; tool definitions; the helpers adapters share.
 * `src/openai.cho` — OpenAI-compatible chat completions (llama.cpp's server, Ollama, vLLM, Mistral): a request from a conversation and tools, an answer read back.
@@ -11,6 +11,7 @@ A provider-neutral agent library for [cancho](../cancho): a conversation and too
 * `src/mcp_http.cho` — the same client over Streamable HTTP (JSON or event-stream answers, both eras, bearer header from the caller); fake-server checks only, `tests/mcp_http_check.sh`.
 * `src/agent.cho` — what the loop decides after each answer: done, run the tools, too many steps, out of tokens, cut off.
 * `src/transport.cho` — one HTTP POST over TLS or plain TCP (from cancho-code's `provider`), for the caller to carry a request.
+* `bin/stage.cho`, `src/stage.cho` — one piece of work done by a model with tools, from a prompt file to the end: the loop run as a program, the tools from MCP servers the operator names (each with a prefix, read-only or not, and the few tools offered), bounds on steps and on money, the provider asked to keep the conversation between steps. `tests/stage_check.sh` runs it with the scripted model against cancho-tools' MCP server. Design section 9.
 * `bin/live.cho`, `bin/live_tools.cho` — a question, and a tool round trip, against a real model (`scripts/live.sh`, opt-in, not in the normal tests).
 
 `scripts/test.sh` runs the tests. Design and what is not built: `docs/design.md`.

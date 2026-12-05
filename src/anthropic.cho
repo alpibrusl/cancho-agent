@@ -10,12 +10,52 @@ import msg;
 // tool results of one turn go together in one user message, as the API wants. `reply` reads its answer back into a neutral assistant message. No transport, no key.
 
 pub fn request[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int, conv: &c [byte], tools: &t [byte]) -> [heap] buffer.Buffer {
+    return build(heap, model, max_tokens, conv, tools, false);
+}
+
+// `request`, with the API asked to keep what it can of the request for the next one (a top-level `cache_control`, "ephemeral": the API places the mark itself, at the end of
+// what can be kept). For a loop: each request repeats the one before and adds to it, and what was kept is billed at a fraction (`counts` says how much was kept and read back).
+pub fn request_cached[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int, conv: &c [byte], tools: &t [byte]) -> [heap] buffer.Buffer {
+    return build(heap, model, max_tokens, conv, tools, true);
+}
+
+// From an answer's `usage`: (tokens written to the cache, tokens read from it). Both are apart from `input_tokens`, which `reply` gives. (0, 0) when the body does not say.
+pub fn counts[&h, &b](heap: &!h Heap, body: &b [byte]) -> [heap] (int, int) {
+    let tape = box_slice(heap, 3 * len(body) + 3, 0);
+    var tape_w = tape;
+    var made = 0;
+    var read = 0;
+    borrow mut tape_w as &!tw in {
+        let tp = contents(tw);
+        if json.parse(body, tp) >= 0 && json.is_object(tp, 0) {
+            let u = json.get(body, tp, 0, "usage");
+            if u >= 0 && json.is_object(tp, u) {
+                let pm = json.get(body, tp, u, "cache_creation_input_tokens");
+                let pr = json.get(body, tp, u, "cache_read_input_tokens");
+                if pm >= 0 && json.is_int(tp, pm) {
+                    made = json.to_int(body, tp, pm);
+                }
+                if pr >= 0 && json.is_int(tp, pr) {
+                    read = json.to_int(body, tp, pr);
+                }
+            }
+        }
+    }
+    unbox_slice(heap, tape_w);
+    return (made, read);
+}
+
+fn build[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int, conv: &c [byte], tools: &t [byte], cache: bool) -> [heap] buffer.Buffer {
     var w = json.writer(heap, 1024);
     w = json.begin_object(heap, w);
     w = json.put_key(heap, w, "model");
     w = json.put_string(heap, w, model);
     w = json.put_key(heap, w, "max_tokens");
     w = json.put_int(heap, w, max_tokens);
+    if cache {
+        w = json.put_key(heap, w, "cache_control");
+        w = json.put_fragment(heap, w, "{\"type\":\"ephemeral\"}");
+    }
     let tape = box_slice(heap, 3 * len(conv) + 3, 0);
     var tape_w = tape;
     borrow mut tape_w as &!tw in {
