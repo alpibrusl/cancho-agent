@@ -127,6 +127,18 @@ fn test_a_cached_request_says_so_and_the_cache_counts_are_read[&h](heap: &!h Hea
     }
     buffer.drop(heap, a);
     buffer.drop(heap, b);
+    let c = anthropic.request_with(heap, "m", 5, "[{\"role\":\"user\",\"text\":\"hi\"}]", "[]", false, "disabled");
+    let d = anthropic.request_with(heap, "m", 5, "[{\"role\":\"user\",\"text\":\"hi\"}]", "[]", true, "");
+    borrow c as &cb in {
+        test.assert(bytes.find(buffer.bytes(cb), "\"max_tokens\":5,\"thinking\":{\"type\":\"disabled\"}") > 0);
+        test.assert(bytes.find(buffer.bytes(cb), "cache_control") < 0);
+    }
+    borrow d as &db in {
+        test.assert(bytes.find(buffer.bytes(db), "thinking") < 0);
+        test.assert(bytes.find(buffer.bytes(db), "cache_control") > 0);
+    }
+    buffer.drop(heap, c);
+    buffer.drop(heap, d);
     let (made, read) = anthropic.counts(heap, "{\"usage\":{\"input_tokens\":3,\"cache_creation_input_tokens\":120,\"cache_read_input_tokens\":4500,\"output_tokens\":2}}");
     test.assert_eq(made, 120);
     test.assert_eq(read, 4500);
