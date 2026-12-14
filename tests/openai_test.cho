@@ -86,3 +86,20 @@ fn test_a_plain_answer_and_a_cut_one_and_garbage[&h](heap: &!h Heap) -> [heap] i
     buffer.drop(heap, m5);
     return 0;
 }
+
+fn sent[&h, &c, &w](heap: &!h Heap, conv: &c [byte], want: &w [byte]) -> [heap] int {
+    let r = openai.request(heap, "m", 10, conv, "[]");
+    borrow r as &rb in {
+        test.assert(bytes.equal(buffer.bytes(rb), want));
+    }
+    buffer.drop(heap, r);
+    return 0;
+}
+
+// What the loop says is added to the last result's text, and is a user message when no result is before it: no server is sent the role `host`, or a user message after a tool's.
+fn test_what_the_host_says_goes_into_the_last_result[&h](heap: &!h Heap) -> [heap] int {
+    sent(heap, "[{\"role\":\"user\",\"text\":\"go\"},{\"role\":\"host\",\"text\":\"[host] a\"}]", "{\"model\":\"m\",\"max_tokens\":10,\"messages\":[{\"role\":\"user\",\"content\":\"go\"},{\"role\":\"user\",\"content\":\"[host] a\"}]}");
+    sent(heap, "[{\"role\":\"tool\",\"id\":\"c1\",\"name\":\"t\",\"text\":\"one\"},{\"role\":\"tool\",\"id\":\"c2\",\"name\":\"t\",\"text\":\"two\"},{\"role\":\"host\",\"text\":\"[host] \\\"b\\\"\"},{\"role\":\"host\",\"text\":\"i\"},{\"role\":\"assistant\",\"text\":\"ok\"},{\"role\":\"host\",\"text\":\"j\"}]", "{\"model\":\"m\",\"max_tokens\":10,\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"one\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"two\\n\\n[host] \\\"b\\\"\\n\\ni\"},{\"role\":\"assistant\",\"content\":\"ok\"},{\"role\":\"user\",\"content\":\"j\"}]}");
+    sent(heap, "[{\"role\":\"tool\",\"id\":\"c1\",\"name\":\"t\",\"text\":\"\"},{\"role\":\"host\",\"text\":\"h\"}]", "{\"model\":\"m\",\"max_tokens\":10,\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"\\n\\nh\"}]}");
+    return 0;
+}

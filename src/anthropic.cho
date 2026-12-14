@@ -110,12 +110,21 @@ fn build[&h, &m, &c, &t, &k](heap: &!h Heap, model: &m [byte], max_tokens: int, 
                 let role = json.get(conv, tp, m, "role");
                 let text = json.get(conv, tp, m, "text");
                 let is_tool = json.string_equals(conv, tp, role, "tool");
-                if open && !is_tool {
+                // what the loop says goes after the results, in their message; with none open it is a user message of its own (the last branch)
+                let beside = open && json.string_equals(conv, tp, role, "host");
+                if open && !is_tool && !beside {
                     w = json.end_array(heap, w);
                     w = json.end_object(heap, w);
                     open = false;
                 }
-                if is_tool {
+                if beside {
+                    w = json.begin_object(heap, w);
+                    w = json.put_key(heap, w, "type");
+                    w = json.put_string(heap, w, "text");
+                    w = json.put_key(heap, w, "text");
+                    w = msg.put_text(heap, w, conv, tp, text);
+                    w = json.end_object(heap, w);
+                } else if is_tool {
                     if !open {
                         w = json.begin_object(heap, w);
                         w = json.put_key(heap, w, "role");

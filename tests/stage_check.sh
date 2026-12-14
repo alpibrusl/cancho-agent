@@ -64,6 +64,29 @@ ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/pr
 ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 default 1,1,1,1 > /dev/null 2>&1; echo $?)" 2 "no server at all"
 ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 hard 1,1,1,1 "x_=ro=*=true" > /dev/null 2>&1; echo $?)" 2 "a thinking that is not one"
 ok "$(build/stage mock "$w/nofile" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 default 1,1,1,1 "x_=ro=*=true" > /dev/null 2>&1; echo $?)" 2 "a script that is not there"
+# 5. the status line: before the first answer and after the tools of a step, in the conversation and nowhere else; the two settings
+host() { jq -r '[.[] | select(.role == "host") | .text] | join("|")' "$w/out/conversation.json"; }
+roles() { jq -r '[.[].role] | join(" ")' "$w/out/conversation.json"; }
+with() { build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 100 100 default 1000,5000,1250,100 "$@" "src_=ro=peek=$TOOLS_MCP --root $w/src" > "$w/log" 2>&1; echo $?; }
+fresh
+cat > "$w/script" <<'EOT'
+{"role":"assistant","text":"","calls":[{"id":"c1","name":"src_peek","args":"{\"path\":\"a.txt\"}"},{"id":"c2","name":"src_peek","args":"{\"path\":\"a.txt\"}"}]}
+{"role":"assistant","text":"","calls":[{"id":"c3","name":"src_peek","args":"{\"path\":\"a.txt\"}"}]}
+{"role":"assistant","text":"Done."}
+EOT
+ok "$(with)" 0 "status line: status"
+ok "$(roles)" "user host assistant tool tool host assistant tool host assistant" "status line: one before the first answer, one after the results of each step, none after the last answer"
+ok "$(host)" "[host] 0 of 5 answers used; 0% of the budget spent|[host] 1 of 5 answers used; 10% of the budget spent; context 10 tokens|[host] 2 of 5 answers used; 20% of the budget spent; context 10 tokens" "status line: what it says"
+ok "$(cat "$w/out/last.txt")" "Done." "status line: the last answer is the model's"
+fresh; ok "$(with window=4000)" 0 "window: status"
+ok "$(host | tr '|' '\n' | tail -1)" "[host] 2 of 5 answers used; 20% of the budget spent; context 10 of 4000 tokens" "window: said"
+fresh; ok "$(with window=4000 status=off)" 0 "status=off: status"
+ok "$(roles)" "user assistant tool tool assistant tool assistant" "status=off: the conversation is as it was"
+fresh; ok "$(with status=off status=on)" 0 "the last word wins: status"
+ok "$(host | tr '|' '\n' | wc -l | tr -d ' ')" 3 "the last word wins"
+fresh; ok "$(with window=many)" 2 "a window that is no number"
+ok "$(build/stage mock "$w/script" /dev/null h 0.0.0.0 443 tls m "$w/sys" "$w/prompt" "$w/out" 5 1000 100 default 1,1,1,1 window=9 > /dev/null 2>&1; echo $?)" 2 "a setting and no server"
+
 rm -rf "$w"
 echo "stage_check: $((n - bad)) of $n"
 [ "$bad" = 0 ]

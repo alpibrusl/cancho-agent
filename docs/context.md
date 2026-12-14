@@ -1,6 +1,6 @@
 # What the model is told of its run, and what stays in front of it (design, 2026-12-14)
 
-**Status: a design. Nothing here is built.** Each claim is marked **[measured]** (from the runs of section 2), **[read]** (in this repository's
+**Status: A, the status line, is built (2026-12-14; section 10). B and C are not.** Each claim is marked **[measured]** (from the runs of section 2), **[read]** (in this repository's
 code or in a source named), **[reckoned]** (worked out, not run) or **[from memory]** (to be checked before code rests on it).
 
 Three additions to the loop of `bin/stage` (design.md section 9): a line that tells the model where its run stands, a tool's answer cut in a
@@ -59,7 +59,7 @@ It is kept in `conversation.json` like any message, so a run replays as it was. 
 
 After the tool results of each step, and once before the first answer, so that the model can plan for what it has:
 
-    [host] 12 of 60 answers used; 31% of the money spent; context 48210 tokens
+    [host] 12 of 60 answers used; 31% of the budget spent; context 48210 tokens
 
 Pure, beside `decide`, and given the same numbers:
 
@@ -67,7 +67,7 @@ Pure, beside `decide`, and given the same numbers:
 
 * `context` is the last request's tokens (in, written to the cache, read from it) and the answer's. It is left out when 0 (before the first answer).
 * `window` is the operator's number; 0 is "not said", and then nothing is said of it. With it: `context 48210 of 200000 tokens`.
-* The money is a share, rounded down, so the line is the same whether the caller counts millionths of a dollar or tokens (cancho-ota counts tokens).
+* What is spent is a share, rounded down, and called the budget, not the money, so the line is the same whether the caller counts millionths of a dollar or tokens (cancho-ota counts tokens).
 * No time: a stage has no bound on time to compare it with.
 
 **The cache is kept**, because the line is added at the end and never changed afterwards. Its cost, at 45 tokens a line over the 1,240 answers:
@@ -76,7 +76,9 @@ Pure, beside `decide`, and given the same numbers:
 **What it is for.** `decide` stops a run at its bound and the model learns of the bound by being stopped. Of the 9 runs that ran out of money, 4
 had written no file **[measured]**. That the line would have saved any of them is a guess; section 7 is how it is asked.
 
-`bin/stage` takes one more word, `<window|0>`, and always sends the line. The scripted model counts only assistant messages **[read]**, so a script
+`bin/stage` takes two optional words before its servers, `window=<tokens>` and `status=on|off` (on when not said). *Corrected in the build: this said one more
+word that must be given and a line always sent. That word would have broken every command that starts a stage today (cancho-forge's `agent-cancho.sh`), and
+section 7's comparison needs the line off in the same binary.* The scripted model counts only assistant messages **[read]**, so a script
 means what it did.
 
 ## 5. B: the cut
@@ -186,3 +188,17 @@ but for `cut-*.txt` in the out directory it already writes.
   say that the answer was cut and that nothing in it was run, once, and ask again. It changes a rule of `agent.decide`, so it is a decision of its own.
 * **A summary written by a model** when the conversation is long: one more call, and a text nobody checks, in place of evidence.
 * **cancho-ota.** It may take `status` and `clipped`; with at most 4 answers a question it has little to gain from the first.
+
+## 10. A as built (2026-12-14)
+
+`msg` (the role), `anthropic.request` and `openai.request`, `agent.status`, `stage.setting`, `bin/stage`. As designed but for the two optional words and the word
+"budget" (section 4).
+
+* **Tested.** `scripts/test.sh`: the line with each number said, unsaid, at its bound, over it, under 0 and too large to be multiplied by a hundred; both requests byte for
+  byte with the line after one result, after several, twice in a row and with none before it. `tests/stage_check.sh`, 39 checks (26 before) with the scripted model and
+  cancho-tools' real server: where the line stands in `conversation.json` and what it says, both settings, and `status=off` leaving the conversation as it was before.
+* **Mutants:** 17, one at a time. 15 were killed. One showed a missing case (a share of numbers near 10^18), which is now a test. One is alive: a context that leaves out the
+  tokens written to the cache and read from it, since the scripted model reports neither. The live check is what would catch it.
+* **Authority:** the program's is as it was; three pure functions more.
+* **Not checked: a real model.** Section 3's two points from memory (the block's place for Anthropic, a `user` message after the prompt or after a tool's result for the
+  other servers) are still from memory, and the measurement of section 7 has not been run. Nothing says yet that the line helps.
