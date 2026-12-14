@@ -37,6 +37,7 @@ written to the cache, 0.01 read from it.
 * **Where the money goes**, all runs at the small model's prices (2.26 USD): answers 34%, written to the cache 32%, read from it 25%, not cached 8%.
 * **Five runs were never cached** by the counts we have: Mistral's, 1.9 million tokens at the full price, all five ended at a bound. The
   OpenAI-compatible adapter reports 0 for both cache counts because it does not read them, so "not cached" is what we know, not what is so.
+  *Added 2026-12-14: it is likely not so. Mistral's answer carries the count, and it said 512 tokens on one request of section 11.*
 
 ## 3. A message from the host
 
@@ -47,10 +48,11 @@ of system and user messages; the reverse holds too: what the loop says must not 
 
 It is kept in `conversation.json` like any message, so a run replays as it was. The adapters:
 
-* **Anthropic:** a `text` block after the `tool_result` blocks of the same user message (the results come first **[from memory]**). With no tool
+* **Anthropic:** a `text` block after the `tool_result` blocks of the same user message (the results first; taken by the API, **[measured]** in section 11). With no tool
   results open, a user message of its own.
 * **OpenAI-compatible:** added to the end of the last `tool` message's content, after a blank line; with none before it, a `user` message. A separate
-  `user` message after a `tool` one is refused by at least one provider **[from memory: Mistral]**. The neutral record keeps the two apart.
+  `user` message after a `tool` one may be refused by a server. *Corrected 2026-12-14: this said Mistral refuses it, from memory.
+  `mistral-large-4` takes it (section 11). The joined form stays: it was taken as well, and it asks nothing of the servers not tried.* The neutral record keeps the two apart.
 
 **It can be imitated.** A file the model reads may hold a line that begins `[host]`. Nothing rests on the line: steps and money are bounded by
 `agent.decide`, which reads the counts and not the text.
@@ -150,7 +152,7 @@ cache it is worth a great deal**, whatever the rule.
 C is built when one of these is seen, and not before:
 1. a run ends because its conversation no longer fits the model's window (none of 100 did);
 2. stages are to run for real on a server that keeps nothing between requests. The adapter must read that server's own count of cached tokens
-   first (`usage.prompt_tokens_details.cached_tokens` **[from memory]**), or we would be mending what may not be broken;
+   first (`usage.prompt_tokens_details.cached_tokens`, seen in Mistral's answer: section 11), or we would be mending what may not be broken;
 3. the price of reading from the cache rises towards the price of writing to it.
 
 ## 7. Is the line any use? The measurement, fixed before the build
@@ -198,7 +200,27 @@ but for `cut-*.txt` in the out directory it already writes.
   byte with the line after one result, after several, twice in a row and with none before it. `tests/stage_check.sh`, 39 checks (26 before) with the scripted model and
   cancho-tools' real server: where the line stands in `conversation.json` and what it says, both settings, and `status=off` leaving the conversation as it was before.
 * **Mutants:** 17, one at a time. 15 were killed. One showed a missing case (a share of numbers near 10^18), which is now a test. One is alive: a context that leaves out the
-  tokens written to the cache and read from it, since the scripted model reports neither. The live check is what would catch it.
+  tokens written to the cache and read from it, since the scripted model reports neither. The live check sees it (section 11); no test does.
 * **Authority:** the program's is as it was; three pure functions more.
-* **Not checked: a real model.** Section 3's two points from memory (the block's place for Anthropic, a `user` message after the prompt or after a tool's result for the
-  other servers) are still from memory, and the measurement of section 7 has not been run. Nothing says yet that the line helps.
+* **Not checked:** whether the line helps. The measurement of section 7 has not been run.
+
+## 11. The live check (2026-12-14, 0.007 USD in all)
+
+One task by `bin/stage` on each of two providers: three files to read, one call an answer, and then to quote the last `[host]` line and say how many of its 8 answers were left.
+
+| | `claude-haiku-5-5` | `mistral-large-4` |
+|---|---|---|
+| ended | `done`, 4 answers | `done`, 4 answers |
+| the line before the first answer, and after a result | taken | taken |
+| answers left, by the line | 5, right | 5, right (from the replay below) |
+| the line quoted | **the first one**, not the last | the last one, exact (from the replay below) |
+| cost, USD | 0.0005 | 0.0039 |
+
+* **The context counts what is cached.** Haiku's third line says 2,220 tokens: 4 in, 249 written to the cache, 1,916 read from it and 51 out.
+* **The cache works with the line in the conversation:** each of Haiku's requests read back all that the one before had sent.
+* **Mistral's last request was sent twice more by hand**, with the line inside the last result and as a `user` message after it. Both were taken, with the same three lines in answer.
+* **A fault found, older than this work and not mended here: `openai.reply` loses the text of an answer whose `content` is an array.** `mistral-large-4` sends
+  `[{"type":"thinking",..},{"type":"text","text":".."}]`; the adapter reads `content` only as a string, so `last.txt` was empty though the model had answered. Calls are
+  not touched by it. Any answer in words from such a model is lost, and the conversation then holds an empty one.
+
+One task each: it shows that the line is taken and can be read, not that a model uses it.
