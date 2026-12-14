@@ -219,8 +219,9 @@ One task by `bin/stage` on each of two providers: three files to read, one call 
 * **The context counts what is cached.** Haiku's third line says 2,220 tokens: 4 in, 249 written to the cache, 1,916 read from it and 51 out.
 * **The cache works with the line in the conversation:** each of Haiku's requests read back all that the one before had sent.
 * **Mistral's last request was sent twice more by hand**, with the line inside the last result and as a `user` message after it. Both were taken, with the same three lines in answer.
-* **A fault found, older than this work and not mended here: `openai.reply` loses the text of an answer whose `content` is an array.** `mistral-large-4` sends
-  `[{"type":"thinking",..},{"type":"text","text":".."}]`; the adapter reads `content` only as a string, so `last.txt` was empty though the model had answered. Calls are
-  not touched by it. Any answer in words from such a model is lost, and the conversation then holds an empty one.
+* **A fault found, older than this work: `openai.reply` loses the text of an answer whose `content` is an array.** `mistral-large-4` sends
+  `[{"type":"thinking",..},{"type":"text","text":".."}]`; the adapter read `content` only as a string, so `last.txt` was empty though the model had answered. Calls are
+  not touched by it. Any answer in words from such a model was lost, and the conversation then holds an empty one.
+  *Mended 2026-12-14: the `text` parts are joined and the others passed over, as the Anthropic adapter does. Tested on the shape above; not run against Mistral again.*
 
 One task each: it shows that the line is taken and can be read, not that a model uses it.

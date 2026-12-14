@@ -103,3 +103,28 @@ fn test_what_the_host_says_goes_into_the_last_result[&h](heap: &!h Heap) -> [hea
     sent(heap, "[{\"role\":\"tool\",\"id\":\"c1\",\"name\":\"t\",\"text\":\"\"},{\"role\":\"host\",\"text\":\"h\"}]", "{\"model\":\"m\",\"max_tokens\":10,\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"\\n\\nh\"}]}");
     return 0;
 }
+
+fn answered[&h, &b, &w](heap: &!h Heap, body: &b [byte], fin_want: int, want: &w [byte]) -> [heap] int {
+    let (ok, m, fin, tin, tout) = openai.reply(heap, body);
+    test.assert(ok);
+    test.assert_eq(fin, fin_want);
+    borrow m as &mb in {
+        test.assert(bytes.equal(buffer.bytes(mb), want));
+    }
+    buffer.drop(heap, m);
+    return 0;
+}
+
+// The shape mistral-large-4 gave on 2026-12-14 when it thought before it answered: `content` is an array of parts. Its text is kept and its thinking is not.
+fn test_an_answer_in_parts_keeps_its_text_and_not_its_thinking[&h](heap: &!h Heap) -> [heap] int {
+    answered(heap, "{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"tool_calls\":null,\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"The word is heron.\"}]},{\"type\":\"text\",\"text\":\"heron\\n5\"}]}}]}", msg.fin_stop(), "{\"role\":\"assistant\",\"text\":\"heron\\n5\"}");
+    // several texts are one, in order
+    answered(heap, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Two, \"},{\"type\":\"reference\",\"reference_ids\":[1],\"text\":\"no\"},{\"type\":\"text\",\"text\":\"then three.\"}]}}]}", msg.fin_stop(), "{\"role\":\"assistant\",\"text\":\"Two, then three.\"}");
+    // cut while it thought, an empty array, and parts that are not objects or have no text
+    answered(heap, "{\"choices\":[{\"finish_reason\":\"length\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"So\"}]}]}}]}", msg.fin_length(), "{\"role\":\"assistant\",\"text\":\"\"}");
+    answered(heap, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":[]}}]}", msg.fin_stop(), "{\"role\":\"assistant\",\"text\":\"\"}");
+    answered(heap, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":[7,\"x\",null,[1],{\"type\":\"text\"},{\"type\":\"text\",\"text\":8},{\"text\":\"y\"},{\"type\":\"text\",\"text\":\"z\"}]}}]}", msg.fin_stop(), "{\"role\":\"assistant\",\"text\":\"z\"}");
+    // the text beside a call
+    answered(heap, "{\"choices\":[{\"finish_reason\":\"tool_calls\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Looking.\"}],\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"plan\",\"arguments\":\"{}\"}}]}}]}", msg.fin_tools(), "{\"role\":\"assistant\",\"text\":\"Looking.\",\"calls\":[{\"id\":\"c1\",\"name\":\"plan\",\"args\":\"{}\"}]}");
+    return 0;
+}
