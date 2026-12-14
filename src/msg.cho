@@ -13,6 +13,7 @@ import std.json;
 //   {"role":"assistant","text":"..","calls":[{"id":"c1","name":"plan","args":"{\"leg\":2}"}]}   the model speaks, and may ask for tools (`calls` is absent when it asks for none; the
 //                                                                                                 arguments of a call are JSON kept as a string, as the providers disagree on how to write them)
 //   {"role":"tool","id":"c1","name":"plan","text":".."}  what a tool answered (by the id of the call), as data
+//   {"role":"host","text":".."}                        the loop itself speaks: neither a person nor a tool (docs/context.md section 3). It comes after all the tool messages of a turn
 //
 // Nothing here knows a provider: `openai` and `anthropic` turn this into their own request and read their own reply back into an assistant message.
 
@@ -20,7 +21,7 @@ pub fn empty[&h](heap: &!h Heap) -> [heap] buffer.Buffer {
     return buffer.append(heap, buffer.empty(heap, 256), "[]");
 }
 
-// `role` is "system" or "user".
+// `role` is "system", "user" or "host".
 pub fn text_message[&h, &r, &t](heap: &!h Heap, role: &r [byte], text: &t [byte]) -> [heap] buffer.Buffer {
     var w = json.writer(heap, 128);
     w = json.begin_object(heap, w);

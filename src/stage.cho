@@ -56,6 +56,24 @@ pub fn well_made[&t](text: &t [byte]) -> [] bool {
     return bytes.equal(text[a1..b1], "ro") || bytes.equal(text[a1..b1], "rw");
 }
 
+// A word before the servers that is a setting, as (which, its value): (1, n) for `window=<tokens>`, the model's window, and (2, 1) or (2, 0) for `status=on` or `status=off`, whether
+// the model is told where its run stands (`agent.status`). (0, 0) for anything else, which is then a server or a mistake: a server may have the prefix `window`.
+pub fn setting[&t](text: &t [byte]) -> [] (int, int) {
+    if bytes.equal(text, "status=on") {
+        return (2, 1);
+    }
+    if bytes.equal(text, "status=off") {
+        return (2, 0);
+    }
+    if begins(text, "window=") {
+        let n = nat(text[7..len(text)]);
+        if n > 0 {
+            return (1, n);
+        }
+    }
+    return (0, 0);
+}
+
 // The number a text of 1 to 15 digits says, or -1.
 pub fn nat[&t](text: &t [byte]) -> [] int {
     if len(text) < 1 || len(text) > 15 {

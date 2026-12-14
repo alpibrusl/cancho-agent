@@ -9,6 +9,36 @@ import msg;
 // The OpenAI-compatible chat completions API (`POST /v1/chat/completions`): what llama.cpp's server, Ollama, vLLM and Mistral all speak. `request` turns a neutral conversation
 // and tool list into its body; `reply` reads its answer back into a neutral assistant message. No transport, no key, no default: those are the caller's.
 
+// What the loop says (`host`, docs/context.md section 3) right after message `n`: how many such messages there are.
+fn hosts_after[&s, &t](conv: &s [byte], tape: &t [int], n: int) -> [] int {
+    var k = 0;
+    while n + 1 + k < json.count(tape, 0) && json.string_equals(conv, tape, json.get(conv, tape, json.at(tape, 0, n + 1 + k), "role"), "host") {
+        k = k + 1;
+    }
+    return k;
+}
+
+// The text of tool message `n` with what the loop says after it, a blank line before each: a `user` message after a `tool` one is not taken by every server of this API.
+fn put_with_hosts[&h, &s, &t](heap: &!h Heap, w: json.Writer, conv: &s [byte], tape: &t [int], n: int, hosts: int) -> [heap] json.Writer {
+    var text = msg.string_of(heap, conv, tape, json.get(conv, tape, json.at(tape, 0, n), "text"));
+    var k = 1;
+    while k <= hosts {
+        let said = msg.string_of(heap, conv, tape, json.get(conv, tape, json.at(tape, 0, n + k), "text"));
+        text = buffer.append(heap, text, "\n\n");
+        borrow said as &sb in {
+            text = buffer.append(heap, text, buffer.bytes(sb));
+        }
+        buffer.drop(heap, said);
+        k = k + 1;
+    }
+    var out = w;
+    borrow text as &tb in {
+        out = json.put_string(heap, out, buffer.bytes(tb));
+    }
+    buffer.drop(heap, text);
+    return out;
+}
+
 pub fn request[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int, conv: &c [byte], tools: &t [byte]) -> [heap] buffer.Buffer {
     var w = json.writer(heap, 1024);
     w = json.begin_object(heap, w);
@@ -28,6 +58,7 @@ pub fn request[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int
                 let m = json.at(tp, 0, n);
                 let role = json.get(conv, tp, m, "role");
                 let text = json.get(conv, tp, m, "text");
+                var next = n + 1;
                 w = json.begin_object(heap, w);
                 if json.string_equals(conv, tp, role, "tool") {
                     w = json.put_key(heap, w, "role");
@@ -35,7 +66,9 @@ pub fn request[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int
                     w = json.put_key(heap, w, "tool_call_id");
                     w = msg.put_text(heap, w, conv, tp, json.get(conv, tp, m, "id"));
                     w = json.put_key(heap, w, "content");
-                    w = msg.put_text(heap, w, conv, tp, text);
+                    let hosts = hosts_after(conv, tp, n);
+                    w = put_with_hosts(heap, w, conv, tp, n, hosts);
+                    next = n + 1 + hosts;
                 } else if json.string_equals(conv, tp, role, "assistant") {
                     w = json.put_key(heap, w, "role");
                     w = json.put_string(heap, w, "assistant");
@@ -71,12 +104,16 @@ pub fn request[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int
                     }
                 } else {
                     w = json.put_key(heap, w, "role");
-                    w = msg.put_text(heap, w, conv, tp, role);
+                    if json.string_equals(conv, tp, role, "host") {
+                        w = json.put_string(heap, w, "user");
+                    } else {
+                        w = msg.put_text(heap, w, conv, tp, role);
+                    }
                     w = json.put_key(heap, w, "content");
                     w = msg.put_text(heap, w, conv, tp, text);
                 }
                 w = json.end_object(heap, w);
-                n = n + 1;
+                n = next;
             }
         }
     }

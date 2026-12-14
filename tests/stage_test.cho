@@ -130,3 +130,25 @@ fn test_a_long_answer_is_cut_and_says_so[&h](heap: &!h Heap) -> [heap] int {
     test.assert(bytes.equal(stage.end_word(1), "usage"));
     return 0;
 }
+
+fn is_setting[&t](text: &t [byte], which: int, value: int) -> [] int {
+    let (a, b) = stage.setting(text);
+    test.assert_eq(a, which);
+    test.assert_eq(b, value);
+    return 0;
+}
+
+fn test_a_setting_is_one_of_two_words_and_a_server_is_neither() -> [] int {
+    is_setting("window=200000", 1, 200000);
+    is_setting("window=1", 1, 1);
+    is_setting("window=0", 0, 0);
+    is_setting("window=", 0, 0);
+    is_setting("window=2k", 0, 0);
+    is_setting("window=ro=*=/bin/mcp", 0, 0);
+    is_setting("status=on", 2, 1);
+    is_setting("status=off", 2, 0);
+    is_setting("status=maybe", 0, 0);
+    is_setting("status=rw=*=/bin/mcp", 0, 0);
+    is_setting("", 0, 0);
+    return 0;
+}

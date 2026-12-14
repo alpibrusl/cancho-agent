@@ -1,3 +1,5 @@
+import std.buffer;
+import std.bytes;
 import std.test;
 import agent;
 
@@ -24,5 +26,37 @@ fn test_a_spent_budget_stops_everything() -> [] int {
 fn test_a_cut_answer_is_not_an_answer() -> [] int {
     test.assert_eq(agent.decide(1, 4, 10, 1000, 2, 0), agent.d_cut_off());
     test.assert_eq(agent.decide(1, 4, 10, 1000, 2, 1), agent.d_cut_off());
+    return 0;
+}
+
+fn says[&h, &t](heap: &!h Heap, line: buffer.Buffer, want: &t [byte]) -> [heap] int {
+    borrow line as &lb in {
+        test.assert(bytes.equal(buffer.bytes(lb), want));
+    }
+    buffer.drop(heap, line);
+    return 0;
+}
+
+fn test_the_status_line_says_what_the_bounds_are[&h](heap: &!h Heap) -> [heap] int {
+    says(heap, agent.status(heap, 12, 60, 31900, 100000, 48210, 200000), "[host] 12 of 60 answers used; 31% of the budget spent; context 48210 of 200000 tokens");
+    says(heap, agent.status(heap, 12, 60, 31900, 100000, 48210, 0), "[host] 12 of 60 answers used; 31% of the budget spent; context 48210 tokens");
+    // before the first answer there is no context to speak of, window or not
+    says(heap, agent.status(heap, 0, 60, 0, 100000, 0, 200000), "[host] 0 of 60 answers used; 0% of the budget spent");
+    // no bound, no share
+    says(heap, agent.status(heap, 3, 0, 500, 0, 0, 0), "[host] 3 answers used");
+    says(heap, agent.status(heap, 3, 0, 500, 0, 7, 0), "[host] 3 answers used; context 7 tokens");
+    return 0;
+}
+
+fn test_the_share_is_rounded_down_and_no_number_stops_the_line[&h](heap: &!h Heap) -> [heap] int {
+    says(heap, agent.status(heap, 1, 1, 999, 1000, 0, 0), "[host] 1 of 1 answers used; 99% of the budget spent");
+    says(heap, agent.status(heap, 2, 1, 1000, 1000, 0, 0), "[host] 2 of 1 answers used; 100% of the budget spent");
+    says(heap, agent.status(heap, 1, 2, 5000, 1000, 0, 0), "[host] 1 of 2 answers used; 100% of the budget spent");
+    says(heap, agent.status(heap, 1, 2, 1, 1000, 0, 0), "[host] 1 of 2 answers used; 0% of the budget spent");
+    says(heap, agent.status(heap, 0 - 1, 0 - 2, 0 - 3, 1000, 0 - 4, 0 - 5), "[host] 0 answers used; 0% of the budget spent");
+    // a hundred times these is more than an int holds
+    says(heap, agent.status(heap, 1, 2, 4611686018427387904, 9223372036854775807, 1, 0), "[host] 1 of 2 answers used; 49% of the budget spent; context 1 tokens");
+    says(heap, agent.status(heap, 1, 2, 500000000000000000, 1000000000000000000, 0, 0), "[host] 1 of 2 answers used; 49% of the budget spent");
+    says(heap, agent.status(heap, 1, 2, 9223372036854775806, 9223372036854775807, 0, 0), "[host] 1 of 2 answers used; 99% of the budget spent");
     return 0;
 }

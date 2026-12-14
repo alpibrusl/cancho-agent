@@ -11,7 +11,7 @@ import msg;
 import stage;
 
 // stage <anthropic|openai|mock> <key file> <roots.pem> <host> <ip> <port> <tls|plain> <model> <system file> <prompt file> <out dir> <max steps> <max millionths of a dollar>
-//       <tokens an answer> <thinking> <prices> <server> [<server> [<server> [<server>]]]
+//       <tokens an answer> <thinking> <prices> [window=<tokens>] [status=on|off] <server> [<server> [<server> [<server>]]]
 //
 // One piece of work done by a model with tools, from a file to the end (cancho-agent, docs/design.md section 9). The loop: the model is asked, the tools it asks for are run, their
 // answers go back, until it answers with no call or a bound is reached. What happens after each answer is `agent.decide`'s; this program is the I/O it leaves to its caller.
@@ -19,6 +19,9 @@ import stage;
 // The tools are MCP servers' (stdio, a process per request: `mcp_stdio`), each `<prefix>=<ro|rw>=<names>=<command>` (`stage.part`). The operator names them, their commands and
 // what each may touch (a server's own root); the model names only a tool that was offered and its arguments. A call for anything else is answered "no such tool" and no server is run.
 // For `mock` the key file is the script (`mock`), and no host is reached. `thinking` is said to an Anthropic model as given (`anthropic.request_with`); `default` says nothing.
+//
+// Before the first answer and after the tools of each step the model is told where its run stands (`agent.status`, a `host` message, docs/context.md section 4), unless the
+// operator says `status=off`; with `window=<tokens>` the line also says how much of the model's window the conversation fills. The line is only said: `decide` stops the run.
 //
 // The key is read from its file and goes to the provider's host only. `prices` is the operator's word (`stage.micro`); the bound on money is counted with it after each answer, so
 // a run ends at most one answer over it.
@@ -76,6 +79,18 @@ fn trimmed[&t](text: &t [byte]) -> [] &t [byte] {
     return text[0..b];
 }
 
+// Where the run stands, as the message that tells the model.
+fn standing[&h](heap: &!h Heap, steps: int, max_steps: int, spent: int, max_micro: int, context: int, window: int) -> [heap] buffer.Buffer {
+    let line = agent.status(heap, steps, max_steps, spent, max_micro, context, window);
+    var out = buffer.empty(heap, 8);
+    borrow line as &lb in {
+        buffer.drop(heap, out);
+        out = msg.text_message(heap, "host", buffer.bytes(lb));
+    }
+    buffer.drop(heap, line);
+    return out;
+}
+
 // One tool call, answered as the tool message that goes back to the model. `first` is the index of the first server argument, `count` how many there are, `eras` what each speaks.
 fn answer[&h, &c, &x, &g, &e, &t, &i, &n, &a](heap: &!h Heap, clock: &c Clock, exec: &x Exec(""), args: &g Args, first: int, count: int, eras: &e [int], tools: &t [byte], id: &i [byte], name: &n [byte], cargs: &a [byte]) -> [heap, args, clock, poll, exec("")] buffer.Buffer {
     var text = buffer.append(heap, buffer.empty(heap, 64), "No such tool. The tools are the ones you were given.");
@@ -108,10 +123,26 @@ fn answer[&h, &c, &x, &g, &e, &t, &i, &n, &a](heap: &!h Heap, clock: &c Clock, e
 }
 
 fn go[&h, &f, &n, &c, &x, &i, &g](heap: &!h Heap, fs: &f Fs(""), net: &n Net(""), clock: &c Clock, exec: &x Exec(""), io: &!i Io, args: &g Args) -> [heap, args, fs_read(""), fs_write(""), net_out(""), conn_read, conn_write, poll, clock, exec(""), io_write] int {
-    let first = 17;
+    var first = 17;
+    var window = 0;
+    var told = true;
+    var more = true;
+    while more && first < arg_count(args) {
+        let (which, value) = stage.setting(arg(args, first));
+        if which == 1 {
+            window = value;
+        } else if which == 2 {
+            told = value == 1;
+        } else {
+            more = false;
+        }
+        if more {
+            first = first + 1;
+        }
+    }
     let count = arg_count(args) - first;
     if count < 1 || count > 4 {
-        say(io, "usage: stage <anthropic|openai|mock> <key file> <roots.pem> <host> <ip> <port> <tls|plain> <model> <system file> <prompt file> <out dir> <max steps> <max millionths of a dollar> <tokens an answer> <thinking: default|disabled|adaptive> <prices: in,out,made,read> <prefix=ro|rw=names=command> (1 to 4)\n");
+        say(io, "usage: stage <anthropic|openai|mock> <key file> <roots.pem> <host> <ip> <port> <tls|plain> <model> <system file> <prompt file> <out dir> <max steps> <max millionths of a dollar> <tokens an answer> <thinking: default|disabled|adaptive> <prices: in,out,made,read> [window=<tokens>] [status=on|off] <prefix=ro|rw=names=command> (1 to 4)\n");
         return 2;
     }
     var kind = model.k_openai();
@@ -213,9 +244,13 @@ fn go[&h, &f, &n, &c, &x, &i, &g](heap: &!h Heap, fs: &f Fs(""), net: &n Net("")
             borrow prompt as &pb in {
                 conv = msg.push(heap, conv, msg.text_message(heap, "user", buffer.bytes(pb)));
             }
+            if told {
+                conv = msg.push(heap, conv, standing(heap, 0, max_steps, 0, max_micro, 0, window));
+            }
             var usage = buffer.empty(heap, 256);
             var steps = 0;
             var spent = 0;
+            var context = 0;
             var going = have;
             rc = 7;
             while going {
@@ -241,6 +276,7 @@ fn go[&h, &f, &n, &c, &x, &i, &g](heap: &!h Heap, fs: &f Fs(""), net: &n Net("")
                                         m = m1;
                                         fin = f1;
                                         got = ok;
+                                        context = tin + made + read + tout;
                                         let cost = stage.micro(tin, tout, made, read, prices);
                                         if cost > 0 {
                                             spent = spent + cost;
@@ -313,6 +349,9 @@ fn go[&h, &f, &n, &c, &x, &i, &g](heap: &!h Heap, fs: &f Fs(""), net: &n Net("")
                                     k = k + 1;
                                 }
                             }
+                        }
+                        if told {
+                            results = msg.push(heap, results, standing(heap, steps, max_steps, spent, max_micro, context, window));
                         }
                     } else {
                         going = false;

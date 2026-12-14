@@ -150,3 +150,20 @@ fn test_a_cached_request_says_so_and_the_cache_counts_are_read[&h](heap: &!h Hea
     test.assert_eq(m4 + r4, 0);
     return 0;
 }
+
+fn sent[&h, &c, &w](heap: &!h Heap, conv: &c [byte], want: &w [byte]) -> [heap] int {
+    let r = anthropic.request(heap, "m", 10, conv, "[]");
+    borrow r as &rb in {
+        test.assert(bytes.equal(buffer.bytes(rb), want));
+    }
+    buffer.drop(heap, r);
+    return 0;
+}
+
+// What the loop says goes after the results in their own message, and is a user message when there are none open.
+fn test_what_the_host_says_goes_beside_the_results[&h](heap: &!h Heap) -> [heap] int {
+    sent(heap, "[{\"role\":\"user\",\"text\":\"go\"},{\"role\":\"host\",\"text\":\"[host] a\"}]", "{\"model\":\"m\",\"max_tokens\":10,\"messages\":[{\"role\":\"user\",\"content\":\"go\"},{\"role\":\"user\",\"content\":\"[host] a\"}]}");
+    sent(heap, "[{\"role\":\"tool\",\"id\":\"c1\",\"name\":\"t\",\"text\":\"one\"},{\"role\":\"host\",\"text\":\"[host] \\\"b\\\"\"}]", "{\"model\":\"m\",\"max_tokens\":10,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":\"one\"},{\"type\":\"text\",\"text\":\"[host] \\\"b\\\"\"}]}]}");
+    sent(heap, "[{\"role\":\"tool\",\"id\":\"c1\",\"name\":\"t\",\"text\":\"one\"},{\"role\":\"tool\",\"id\":\"c2\",\"name\":\"t\",\"text\":\"two\"},{\"role\":\"host\",\"text\":\"h\"},{\"role\":\"host\",\"text\":\"i\"},{\"role\":\"assistant\",\"text\":\"ok\"},{\"role\":\"host\",\"text\":\"j\"}]", "{\"model\":\"m\",\"max_tokens\":10,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":\"one\"},{\"type\":\"tool_result\",\"tool_use_id\":\"c2\",\"content\":\"two\"},{\"type\":\"text\",\"text\":\"h\"},{\"type\":\"text\",\"text\":\"i\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]},{\"role\":\"user\",\"content\":\"j\"}]}");
+    return 0;
+}

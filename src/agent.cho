@@ -2,6 +2,8 @@ edition 7;
 
 module agent;
 
+import std.buffer;
+
 // The agent loop's decisions, pure (cancho-agent, docs/design.md section 3). The loop itself is I/O (a request, a tool), so it belongs to the caller; what is
 // decided is here, so it is the same for every caller and can be tested without a model. After each answer from the model the caller says how many steps it
 // has taken (this one included), how many tokens it has spent, why the model stopped and how many tools it asked for, and gets one of the answers below.
@@ -42,4 +44,50 @@ pub fn decide(steps: int, max_steps: int, tokens: int, max_tokens: int, fin: int
         return d_run_tools();
     }
     return d_done();
+}
+
+// Where a run stands, as the loop says it to the model in a `host` message (docs/context.md section 4): "[host] 12 of 60 answers used; 31% of the budget spent; context 48210 of
+// 200000 tokens". The same numbers `decide` is given, and only said: nothing is stopped by this line. A part whose bound is 0 is not said ("12 answers used", no budget), nor
+// the context when it is 0 (before the first answer); `window` 0 says the context alone. The share is rounded down, and 100% at the bound and over it.
+pub fn status[&h](heap: &!h Heap, steps: int, max_steps: int, spent: int, max_spent: int, context: int, window: int) -> [heap] buffer.Buffer {
+    var out = buffer.append(heap, buffer.empty(heap, 96), "[host] ");
+    var used = steps;
+    if used < 0 {
+        used = 0;
+    }
+    out = buffer.push_nat(heap, out, used);
+    if max_steps > 0 {
+        out = buffer.append(heap, out, " of ");
+        out = buffer.push_nat(heap, out, max_steps);
+    }
+    out = buffer.append(heap, out, " answers used");
+    if max_spent > 0 {
+        out = buffer.append(heap, out, "; ");
+        out = buffer.push_nat(heap, out, share(spent, max_spent));
+        out = buffer.append(heap, out, "% of the budget spent");
+    }
+    if context > 0 {
+        out = buffer.append(heap, out, "; context ");
+        out = buffer.push_nat(heap, out, context);
+        if window > 0 {
+            out = buffer.append(heap, out, " of ");
+            out = buffer.push_nat(heap, out, window);
+        }
+        out = buffer.append(heap, out, " tokens");
+    }
+    return out;
+}
+
+// `part` of `whole` (over 0) in hundredths, rounded down, 0 to 100. A part too large to be multiplied by a hundred is divided first.
+fn share(part: int, whole: int) -> [] int {
+    if part <= 0 {
+        return 0;
+    }
+    if part >= whole {
+        return 100;
+    }
+    if part > 10000000000000000 {
+        return part / (whole / 100 + 1);
+    }
+    return part * 100 / whole;
 }
