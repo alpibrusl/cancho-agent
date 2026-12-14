@@ -154,6 +154,28 @@ pub fn request[&h, &m, &c, &t](heap: &!h Heap, model: &m [byte], max_tokens: int
     return json.finish(w);
 }
 
+// The text of an answer's `content`: a string, or an array of parts (what a model that thinks before it answers may send), whose `text` parts are joined in order. Parts of
+// another kind (`thinking`) are passed over, as `anthropic.reply` passes them over.
+fn said[&h, &s, &t](heap: &!h Heap, body: &s [byte], tape: &t [int], content: int) -> [heap] buffer.Buffer {
+    if content < 0 || !json.is_array(tape, content) {
+        return msg.string_of(heap, body, tape, content);
+    }
+    var out = buffer.empty(heap, 64);
+    var k = 0;
+    while k < json.count(tape, content) {
+        let part = json.at(tape, content, k);
+        if json.is_object(tape, part) && json.string_equals(body, tape, json.get(body, tape, part, "type"), "text") {
+            let piece = msg.string_of(heap, body, tape, json.get(body, tape, part, "text"));
+            borrow piece as &pb in {
+                out = buffer.append(heap, out, buffer.bytes(pb));
+            }
+            buffer.drop(heap, piece);
+        }
+        k = k + 1;
+    }
+    return out;
+}
+
 // The answer, read into (ok, a neutral assistant message, why it stopped (`msg.fin_*`), tokens in, tokens out). Not ok when the body is not an answer.
 pub fn reply[&h, &b](heap: &!h Heap, body: &b [byte]) -> [heap] (bool, buffer.Buffer, int, int, int) {
     let tape = box_slice(heap, 3 * len(body) + 3, 0);
@@ -173,7 +195,7 @@ pub fn reply[&h, &b](heap: &!h Heap, body: &b [byte]) -> [heap] (bool, buffer.Bu
                 if m >= 0 && json.is_object(tp, m) {
                     ok = true;
                     let content = json.get(body, tp, m, "content");
-                    let text = msg.string_of(heap, body, tp, content);
+                    let text = said(heap, body, tp, content);
                     var cw = json.writer(heap, 64);
                     cw = json.begin_array(heap, cw);
                     let tcs = json.get(body, tp, m, "tool_calls");
